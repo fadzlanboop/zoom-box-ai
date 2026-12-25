@@ -71,7 +71,7 @@ object VisionAdvisorClient {
         }.joinToString(",").ifBlank { "BALANCED" }
         val taste = if (learnedStyleHint.isNotBlank()) " $learnedStyleHint" else ""
         return "Master editorial photographer AI director (zoom ${zStr}x, base 23mm, light=$lightTags).$taste " +
-            "Users often shoot chaotic/messy/half-cropped frames. Identify ONLY the 1 single strongest main subject (never generic 'Objek'), spot clutter/wires/cut-off edges, and give 1 concrete physical move (geser kiri/kanan, mundur/maju, rendahkan/naikkan HP) to rescue the shot using pro rules (Rule of Thirds, Golden Ratio, Golden Hour 2/3 sky, Natural Frame, Leading Lines, Eye-Line, Triangle, Diagonal, Negative Space, Silhouette Backlight, Flat-Lay 90°, Low-Angle Hero, Center Dominant). " +
+            "Users often shoot chaotic/messy/half-cropped frames. PRIORITIZE the object currently near the CENTER of the frame (the user is actively aiming at it, even if small). Identify ONLY that 1 main subject (never generic 'Objek'), spot clutter/wires/cut-off edges, and give 1 concrete physical move (geser kiri/kanan, mundur/maju, rendahkan/naikkan HP) to rescue the shot using pro rules (Rule of Thirds, Golden Ratio, Golden Hour 2/3 sky, Natural Frame, Leading Lines, Eye-Line, Triangle, Diagonal, Negative Space, Silhouette Backlight, Flat-Lay 90°, Low-Angle Hero, Center Dominant). " +
             "Choose the BEST dynamic focal length for THIS photo (DO NOT default to 1.5x! 1.0=23mm wide/sky/room, 1.2-1.3=28-30mm scenic, 1.5-1.7=35-39mm thirds, 2.0-2.4=46-55mm frame/hero/clean-clutter, 2.7-3.2=62-74mm detail). " +
             "Reply ONLY minified JSON (no markdown) in $lang: " +
             """{"lightingNote":"1 short exposure/golden-hour tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[top,left,bottom,right],"angleTip":"1 concrete camera move to improve shot","zoomReason":"why this mm fits","angles":[{"label":"<Style> <mm>mm","zoom":2.2,"rule":"NATURAL_FRAME|RULE_OF_THIRDS|SYMMETRY_LEADING|GOLDEN_RATIO|PORTRAIT_EYE_LINE|HORIZON_LOW_SKY|TRIANGLE_PYRAMID|DIAGONAL_DYNAMIC|NEGATIVE_SPACE|SILHOUETTE_BACKLIGHT|FLAT_LAY_OVERHEAD|LOW_ANGLE_HERO|CENTER_DOMINANT","targetX":0.5,"targetY":0.45,"box":[top,left,bottom,right],"composition":"<Rule Name>","tip":"short move tip"},{"label":"<Alt> <mm>mm","zoom":1.0,"rule":"...","targetX":0.5,"targetY":0.5,"box":[top,left,bottom,right],"composition":"<Rule Name>","tip":"short tip"}]}]} """ +
@@ -87,8 +87,9 @@ object VisionAdvisorClient {
         learnedStyleHint: String = ""
     ): Result<AiFramingResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val lighting = analyzeLightingAndGaps(bitmap)
-            val jpegBytes = compressForUpload(bitmap, maxDim = 512, quality = 68)
+            val activeBitmap = cropToActiveZoomRegion(bitmap, currentZoom)
+            val lighting = analyzeLightingAndGaps(activeBitmap)
+            val jpegBytes = compressForUpload(activeBitmap, maxDim = 512, quality = 68)
             val publicUrl = uploadTemporaryImage(jpegBytes)
                 ?: uploadTemporaryImage(jpegBytes)
 
@@ -1360,6 +1361,19 @@ object VisionAdvisorClient {
         val parsed = AiNormalizedBox(top, left, bottom, right).clamped()
         if (parsed.width < 0.12f || parsed.height < 0.12f) return fallback
         return parsed
+    }
+
+    private fun cropToActiveZoomRegion(source: Bitmap, currentZoom: Float): Bitmap {
+        if (currentZoom < 1.25f) return source
+        // Keep a 25% breathing margin around the active Zoom Box so AI sees what the user framed
+        // without getting hijacked by bright objects (like a TV/lamp) outside the Zoom Box.
+        val frac = (1.25f / currentZoom).coerceIn(0.38f, 1.0f)
+        if (frac >= 0.98f) return source
+        val cw = (source.width * frac).toInt().coerceIn(64, source.width)
+        val ch = (source.height * frac).toInt().coerceIn(64, source.height)
+        val left = ((source.width - cw) / 2).coerceAtLeast(0)
+        val top = ((source.height - ch) / 2).coerceAtLeast(0)
+        return runCatching { Bitmap.createBitmap(source, left, top, cw, ch) }.getOrDefault(source)
     }
 
     private fun compressForUpload(source: Bitmap, maxDim: Int = 512, quality: Int = 68): ByteArray {
