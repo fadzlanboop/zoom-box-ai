@@ -101,7 +101,7 @@ object VisionAdvisorClient {
             " USER_TAPPED_SUBJECT=($fx,$fy) — MUST frame this exact tapped object/person as the main subject and trim surrounding clutter."
         } else ""
         return "Pro photographer AI (zoom ${zStr}x, base 23mm, orient=$orientTag, intent=$intentTag, light=$lightTags, pitch=$pitchTag).$taste$focusTag " +
-            "1) Detect ONLY the 1 main subject (if USER_TAPPED_SUBJECT is set, name the exact object at that coordinate; never say 'Objek'). " +
+            "1) Detect ONLY the 1 clearly visible main subject in this photo (never guess body parts unless clearly visible; if USER_TAPPED_SUBJECT is set, name the exact object at that coordinate; never say 'Objek'). Return tight normalized [top,left,bottom,r] in 0.00..1.00 directly on the subject pixels. " +
             "2) Place off-center for scenery/portrait/minimalist (targetX=0.33 or 0.67, targetY=0.58-0.66 so scenery dominates 2/3); center (0.5,0.45) ONLY for symmetry/reflection/frame-in-frame/flat-lay/macro. " +
             "3) Give a concrete physical Summary tip in angleTip (e.g. crouch slightly, tilt slightly down, keep phone level, step closer). Pick best zoom (1.0=23mm wide, 1.3=30mm, 1.5=35mm, 2.2=50mm, 2.8=65mm, 3.5=80mm). " +
             "Reply ONLY minified JSON in $lang: " +
@@ -130,7 +130,7 @@ object VisionAdvisorClient {
             } else null
             try {
             val lighting = analyzeLightingAndGaps(uprightBitmap)
-            val jpegBytes = compressForUpload(uprightBitmap, maxDim = 384, quality = 56)
+            val jpegBytes = compressForUpload(uprightBitmap, maxDim = 512, quality = 72)
 
             val onlineResult = withTimeoutOrNull(GLOBAL_AI_DEADLINE_MS) {
                 val publicUrl = uploadTemporaryImageFast(jpegBytes) ?: return@withTimeoutOrNull null

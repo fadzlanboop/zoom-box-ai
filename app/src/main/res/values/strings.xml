@@ -30,13 +30,13 @@
 
     <!-- Splash / permission screen -->
     <string name="retro_camera_icon_desc">Retro Camera Icon</string>
-    <string name="splash_title">ZOOM CAMERA</string>
+    <string name="splash_title">TERASFRAME</string>
     <string name="splash_tagline">RETRO FILM CAMERA</string>
-    <string name="splash_description">Frame with the Zoom Box, grade with 15 retro film looks, and shoot fully offline. Grant camera access to begin.</string>
+    <string name="splash_description">Frame with TerasFrame, grade with 13 retro film looks, and shoot with smart AI framing. Grant camera access to begin.</string>
     <string name="splash_rationale_description">Camera access was denied. Grant it to keep shooting — or enable it anytime in system Settings.</string>
     <string name="splash_privacy_note">Offline • No ads • Photos stay on device</string>
-    <string name="splash_feature_zoom">Zoom Box framing</string>
-    <string name="splash_feature_film">15 film looks</string>
+    <string name="splash_feature_zoom">TerasFrame framing</string>
+    <string name="splash_feature_film">13 film looks</string>
     <string name="splash_feature_offline">Fully offline</string>
     <string name="enable_camera">ENABLE CAMERA</string>
     <string name="splash_open_settings">OPEN SETTINGS</string>

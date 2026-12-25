@@ -305,15 +305,17 @@ fun CameraPreviewView(
     // streamed left the launch viewfinder black, so the swap happens on the
     // first graded look instead (covered by the still frame below).
     var glMounted by remember { mutableStateOf(false) }
-    LaunchedEffect(lutPreviewView, normalPreviewView, useFilteredPreview, activeLut) {
+    // Always read from the ACTUAL currently-bound live preview surface (boundRouteFiltered && !forceStockFallback).
+    // Reading normalPreviewView when CameraX is streaming to lutPreviewView (e.g. Standard look after a filter switch)
+    // returned a stale frozen frame from minutes ago, causing wrong AI detections and stuck tracking!
+    LaunchedEffect(lutPreviewView, normalPreviewView, boundRouteFiltered, forceStockFallback, effectiveFiltered) {
+        val useGlLive = (boundRouteFiltered ?: effectiveFiltered) && !forceStockFallback
         onSnapshotProviderReady?.invoke {
             val primary = runCatching {
-                if (useFilteredPreview && activeLut != null) lutPreviewView.bitmap
-                else normalPreviewView.bitmap
+                if (useGlLive) lutPreviewView.bitmap else normalPreviewView.bitmap
             }.getOrNull()
             primary ?: runCatching {
-                if (useFilteredPreview && activeLut != null) normalPreviewView.bitmap
-                else lutPreviewView.bitmap
+                if (useGlLive) normalPreviewView.bitmap else lutPreviewView.bitmap
             }.getOrNull()
         }
     }
@@ -651,14 +653,20 @@ fun CameraPreviewView(
             lutPreviewView.armFirstFrame()
         }
     }
-    LaunchedEffect(boundRouteFiltered, glRebindAttempted, forceStockFallback, isFrontCamera, selectedLensRole) {
-        if (boundRouteFiltered == true && !forceStockFallback) {
-            // Tier 1 (450ms): fast recovery if OEM HAL stalls in-place surface swap (covered by routeCover!)
-            // Tier 2 (+1200ms): cleanly fall back to stock PreviewView if GL still has 0 real frames or black pixels
-            delay(if (!glRebindAttempted) 450L else 1200L)
-            val frameIsBlack = !glFirstFrameArrived || isPreviewBitmapBlack(runCatching { lutPreviewView.bitmap }.getOrNull())
-            if (boundRouteFiltered == true && frameIsBlack) {
+    LaunchedEffect(boundRouteFiltered, glRebindAttempted, forceStockFallback, isFrontCamera, selectedLensRole, previewPaused, isRawCapturing) {
+        if (boundRouteFiltered == true && !forceStockFallback && !previewPaused && !isRawCapturing) {
+            // Tier 1 (900ms): recover once if OEM HAL stalled in-place surface swap.
+            // Tier 2 (+1400ms): cleanly fall back to stock PreviewView so viewfinder NEVER stays black.
+            val startMark = android.os.SystemClock.uptimeMillis()
+            delay(if (!glRebindAttempted) 900L else 1400L)
+            val hasRecentGlFrame = glFirstFrameArrived && lutPreviewView.lastFrameTimeMs >= startMark - 250L
+            val frameIsBlack = !hasRecentGlFrame || isPreviewBitmapBlack(runCatching { lutPreviewView.bitmap }.getOrNull())
+            if (boundRouteFiltered == true && !previewPaused && !isRawCapturing && frameIsBlack) {
                 if (!glRebindAttempted) {
+                    // Hold current cover while rebinding once so viewfinder never flashes stale/black
+                    if (routeCover == null) {
+                        routeCover = runCatching { normalPreviewView.bitmap?.asImageBitmap() }.getOrNull()
+                    }
                     glRebindAttempted = true
                     glFirstFrameArrived = false
                     lutPreviewView.armFirstFrame()
@@ -672,6 +680,20 @@ fun CameraPreviewView(
                     val switched = previewManager.switchSurfaceProvider(normalPreviewView.surfaceProvider)
                     if (!switched) {
                         resumeRebindTick++
+                    }
+                }
+            } else if (boundRouteFiltered == true && !previewPaused && !isRawCapturing && hasRecentGlFrame) {
+                // Continuous lightweight stall detector: if GL stream ever freezes/dies later
+                // (e.g. after modal sheet or OEM GPU hiccup), recover automatically instead of staying black.
+                while (boundRouteFiltered == true && !forceStockFallback && !previewPaused && !isRawCapturing) {
+                    delay(2000L)
+                    val ageMs = android.os.SystemClock.uptimeMillis() - lutPreviewView.lastFrameTimeMs
+                    if (ageMs > 2800L && boundRouteFiltered == true && !previewPaused && !isRawCapturing) {
+                        Log.w("CameraPreviewView", "GL stream stalled (${ageMs}ms); triggering clean rebind")
+                        glFirstFrameArrived = false
+                        lutPreviewView.armFirstFrame()
+                        resumeRebindTick++
+                        break
                     }
                 }
             }
@@ -941,7 +963,7 @@ fun CameraPreviewView(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        alpha = if (boundRouteFiltered == true && glFirstFrameArrived && !forceStockFallback) 1f else 0.01f
+                        alpha = if (boundRouteFiltered == true && glFirstFrameArrived && !forceStockFallback) 1f else 0f
                     }
             )
         }

@@ -22,6 +22,7 @@ enum class AppLanguage(val tag: String, val label: String) {
     companion object {
         private const val PREFS = "zoombox_lang_prefs"
         private const val KEY_LANG = "app_language_tag"
+        private const val KEY_LANG_MIGRATED_V342 = "lang_migrated_v342"
 
         fun fromTag(tag: String?): AppLanguage = when {
             tag?.startsWith("id", ignoreCase = true) == true ||
@@ -44,7 +45,7 @@ enum class AppLanguage(val tag: String, val label: String) {
                 context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     .getString(KEY_LANG, null)
             }.getOrNull()
-            return if (saved != null) fromTag(saved) else fromTag(Locale.getDefault().language)
+            return if (saved != null) fromTag(saved) else INDONESIAN
         }
 
         fun apply(context: Context, language: AppLanguage) {
@@ -78,10 +79,14 @@ enum class AppLanguage(val tag: String, val label: String) {
         }
 
         fun wrapContext(base: Context): Context {
-            val saved = runCatching {
-                base.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .getString(KEY_LANG, null)
-            }.getOrNull() ?: return base
+            val prefs = runCatching { base.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }.getOrNull()
+            if (prefs != null && !prefs.getBoolean(KEY_LANG_MIGRATED_V342, false)) {
+                prefs.edit()
+                    .putString(KEY_LANG, INDONESIAN.tag)
+                    .putBoolean(KEY_LANG_MIGRATED_V342, true)
+                    .apply()
+            }
+            val saved = prefs?.getString(KEY_LANG, INDONESIAN.tag) ?: INDONESIAN.tag
             return runCatching {
                 val locale = Locale.forLanguageTag(saved)
                 Locale.setDefault(locale)

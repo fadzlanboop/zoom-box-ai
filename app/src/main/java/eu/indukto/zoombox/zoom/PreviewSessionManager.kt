@@ -584,8 +584,15 @@ class PreviewSessionManager(
     ) {
         val ranges = characteristics?.get(
             CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return
-        if (ranges.any { it.upper >= 60 }) {
-            builder.setTargetFrameRate(Range(60, 60))
+        // Only select an FPS range actually advertised by the HAL, and prefer a
+        // variable low-light-safe range (e.g. [15..30, 60] or [15..30, 30]) instead
+        // of forcing fixed [60, 60] which causes blackscreens/frame-drops in dim rooms
+        // or on MediaTek/OEM HALs that only advertise variable ranges.
+        val preferred = ranges
+            .filter { it.upper <= 60 && it.lower <= 30 }
+            .maxByOrNull { it.upper * 100 + (30 - kotlin.math.abs(it.lower - 15)) }
+        if (preferred != null) {
+            builder.setTargetFrameRate(preferred)
         }
     }
 

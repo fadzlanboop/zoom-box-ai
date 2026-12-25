@@ -213,6 +213,7 @@ import eu.indukto.zoombox.ai.AiInfoDialog
 import eu.indukto.zoombox.ai.AiPostCaptureReviewDialog
 import eu.indukto.zoombox.ai.AiIntentSlider
 import eu.indukto.zoombox.ai.AiViewfinderControls
+import eu.indukto.zoombox.ai.AiTopStatusBar
 import eu.indukto.zoombox.ai.AiViewfinderOverlay
 import eu.indukto.zoombox.ai.GhostControlsBar
 import eu.indukto.zoombox.ai.GhostHologramLayer
@@ -1571,7 +1572,9 @@ private fun CameraUiContent(
     // pinned to the actual bottom edge of the live viewfinder.
     val aspectRatio by viewModel.aspectRatio.collectAsState()
 
-    val cameraPermissionState = rememberPermissionState(android.Manifest.permission.CAMERA)
+    val cameraPermissionState = rememberPermissionState(android.Manifest.permission.CAMERA) { granted ->
+        if (!granted) cameraPermissionRequested = true
+    }
 
     // The gallery reads only photos this installation created (app-owned
     // MediaStore rows plus the private working copies), so no media-library
@@ -1748,7 +1751,6 @@ private fun CameraUiContent(
                     viewModel.setUiStyle(style)
                 },
                 onRequestPermission = {
-                    cameraPermissionRequested = true
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     cameraPermissionState.launchPermissionRequest()
                 },
@@ -2830,7 +2832,7 @@ fun CameraActiveScreen(
                 return@LaunchedEffect
             }
             while (true) {
-                kotlinx.coroutines.delay(340)
+                kotlinx.coroutines.delay(110)
                 val liveSnap = snapshotProviderRef.value?.invoke() ?: continue
                 val tracked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     runCatching { subjectTracker.track(liveSnap) }.getOrNull()
@@ -3038,6 +3040,19 @@ fun CameraActiveScreen(
                 }
             )
         }
+
+        // Compact AI Status Bar utilizing the empty black top strip above the viewfinder
+        AiTopStatusBar(
+            aiState = aiFramingState,
+            levelState = levelState,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding(),
+            onAlignedLock = {
+                val cur = aiFramingState.result ?: return@AiTopStatusBar
+                applyAiRecommendation(cur)
+            }
+        )
 
         // Interactive 4-stage Kapi-inspired Square AI Overlay
         AiViewfinderOverlay(

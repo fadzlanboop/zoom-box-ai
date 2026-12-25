@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
@@ -337,6 +338,87 @@ fun AiIntentSlider(
                     fontSize = 9.sp,
                     fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
                     maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Dedicated compact AI status bar placed in the black header area ABOVE the viewfinder
+ * so the empty top strip is utilized cleanly and the camera preview stays 100% unobstructed.
+ */
+@Composable
+fun AiTopStatusBar(
+    aiState: AiFramingUiState,
+    levelState: LevelState,
+    modifier: Modifier = Modifier,
+    onAlignedLock: () -> Unit = {}
+) {
+    val result = aiState.result
+    val isIndonesian = Locale.getDefault().language.let { it == "in" || it == "id" }
+    val bannerText: String? = when (aiState.stage) {
+        AiFlowStage.PICK_SUBJECT -> {
+            if (isIndonesian) "Ketuk objek di layar yang ingin difoto AI" else "Tap any subject on screen for AI"
+        }
+        AiFlowStage.SCANNING -> {
+            if (isIndonesian) "AI sedang menganalisis, tahan sebentar..." else "AI is analyzing, please hold still..."
+        }
+        AiFlowStage.SELECT_SUBJECT -> {
+            if (isIndonesian) "Ketuk objek yang ingin difoto" else "Tap the subject to frame"
+        }
+        // ALIGN_CAMERA renders its live directional + posture banner inside AiViewfinderOverlay
+        AiFlowStage.ALIGN_CAMERA -> null
+        AiFlowStage.LOCKED -> {
+            if (result != null && aiState.showBoxOverlay) {
+                val ruleLabel = if (isIndonesian) result.rule.labelId else result.rule.labelEn
+                val base = stringResource(
+                    R.string.ai_stage_locked,
+                    result.subject,
+                    String.format(Locale.US, "%.1f", result.suggestedZoom)
+                )
+                "$base • $ruleLabel"
+            } else null
+        }
+        else -> null
+    }
+
+    if (bannerText != null) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .adaptiveAiPill(active = aiState.stage == AiFlowStage.LOCKED, cornerRadius = 14.dp)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Ai",
+                color = AccentYellow,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Text(
+                text = bannerText,
+                color = Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (aiState.stage == AiFlowStage.ALIGN_CAMERA) {
+                Text(
+                    text = stringResource(R.string.ai_btn_lock_now),
+                    color = AccentYellow,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(AccentYellow.copy(alpha = 0.18f))
+                        .clickable(onClick = onAlignedLock)
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
                 )
             }
         }
@@ -802,11 +884,11 @@ fun AiViewfinderOverlay(
             else -> null
         }
 
-        if (bannerText != null) {
+        if (bannerText != null && aiState.stage == AiFlowStage.ALIGN_CAMERA) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 54.dp, start = 12.dp, end = 12.dp)
+                    .padding(top = 12.dp, start = 12.dp, end = 48.dp)
                     .fillMaxWidth()
                     .adaptiveAiPill(active = aiState.stage == AiFlowStage.LOCKED, cornerRadius = 14.dp)
                     .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -1134,9 +1216,10 @@ fun AiViewfinderOverlay(
             Box(
                 modifier = Modifier
                     .offset(
-                        x = (containerW * animLeft).coerceIn(8.dp, (containerW - 120.dp).coerceAtLeast(8.dp)),
-                        y = (containerH * animTop - 24.dp).coerceAtLeast(54.dp)
+                        x = (containerW * animLeft).coerceIn(8.dp, (containerW - 196.dp).coerceAtLeast(8.dp)),
+                        y = (containerH * animTop - 24.dp).coerceIn(10.dp, (containerH - 165.dp).coerceAtLeast(10.dp))
                     )
+                    .widthIn(max = 172.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(AccentYellow)
                     .padding(horizontal = 8.dp, vertical = 2.dp)
@@ -1151,44 +1234,47 @@ fun AiViewfinderOverlay(
                 )
             }
 
-            // Bottom-left/center Thumb-Zone Stack: GudoCam Summary Card + Kapi AI Pick Filter & Zoom +0.5x
+            // Bottom-left Summary Card with 176dp right clearance so it NEVER overlaps the Bottom-Right AI Dock
+            val summaryTip = result.angleTip.trim().ifBlank { result.activeAngle.tip.trim() }
+            if (summaryTip.isNotBlank()) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 10.dp, end = 176.dp, bottom = 10.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xCC141417))
+                        .border(1.dp, AccentYellow.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Summary",
+                        color = AccentYellow,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = summaryTip,
+                        color = Color.White.copy(alpha = 0.94f),
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Full-width horizontally scrollable action pills cleanly ABOVE the bottom dock (zero clipping, zero overlap!)
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 10.dp, end = 138.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, bottom = 92.dp)
             ) {
-                val summaryTip = result.angleTip.trim().ifBlank { result.activeAngle.tip.trim() }
-                if (summaryTip.isNotBlank()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xC8141417))
-                            .border(1.dp, AccentYellow.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = "Summary",
-                            color = AccentYellow,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = summaryTip,
-                            color = Color.White.copy(alpha = 0.94f),
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                // Horizontally scrollable thumb-zone action pills: AI Pick Filter (Apply/Undo), Zoom +0.5x, Angles, Close
                 Row(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)

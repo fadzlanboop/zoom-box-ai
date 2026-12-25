@@ -101,6 +101,8 @@ class LutPreviewView(
      * here, consumed on the GL thread by the first presented frame.
      */
     @Volatile private var firstFrameArmed = false
+    @Volatile var lastFrameTimeMs: Long = 0L
+        private set
 
     private val cameraExecutor = Executors.newSingleThreadExecutor()
 
@@ -445,11 +447,19 @@ class LutPreviewView(
             // are all that this class may destroy.
             return
         }
-        val context = EGL14.eglCreateContext(
+        // Prefer OpenGL ES 3.0 so GLES30.glTexImage3D (3D LUT) is natively supported
+        // on all Mali/Adreno/PowerVR drivers; fall back cleanly to ES 2.0 if unavailable.
+        var context = EGL14.eglCreateContext(
             display, configs[0], EGL14.EGL_NO_CONTEXT,
-            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0
         )
-        if (context === EGL14.EGL_NO_CONTEXT) {
+        if (context == null || context === EGL14.EGL_NO_CONTEXT) {
+            context = EGL14.eglCreateContext(
+                display, configs[0], EGL14.EGL_NO_CONTEXT,
+                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+            )
+        }
+        if (context == null || context === EGL14.EGL_NO_CONTEXT) {
             Log.e(TAG, "initGl: context creation failed")
             return
         }
@@ -473,9 +483,7 @@ class LutPreviewView(
         renderer.onGlContextCreated()
         renderer.onGlSurfaceChanged(width, height)
         requestRender()
-        // A fresh chain has no picture yet: a frame announced by the previous
-        // chain does not apply to this one.
-        firstFrameArmed = false
+        // Preserve firstFrameArmed if the host already armed it before initGl completed.
     }
 
     private fun drawFrame() {
@@ -499,7 +507,7 @@ class LutPreviewView(
             teardownGlLocked()
             if (st != null) {
                 initGl(st, windowWidth, windowHeight)
-                onContextLost?.invoke()
+                onContextLost?.let { cb -> post { cb() } }
             }
             return
         }
@@ -511,17 +519,21 @@ class LutPreviewView(
         if (!renderer.hasCameraFrame) {
             return
         }
-        try {
+        val drew = try {
             renderer.drawFrame()
         } catch (e: Exception) {
             Log.e(TAG, "drawFrame failed", e)
             return
         }
+        if (!drew) return
         if (!EGL14.eglSwapBuffers(display, surface)) {
             Log.w(TAG, "drawFrame: eglSwapBuffers failed")
-        } else if (firstFrameArmed) {
-            firstFrameArmed = false
-            onFirstFrame?.let { cb -> post { cb() } }
+        } else {
+            lastFrameTimeMs = android.os.SystemClock.uptimeMillis()
+            if (firstFrameArmed) {
+                firstFrameArmed = false
+                onFirstFrame?.let { cb -> post { cb() } }
+            }
         }
     }
 

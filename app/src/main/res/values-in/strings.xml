@@ -30,13 +30,13 @@
 
     <!-- Splash / permission screen -->
     <string name="retro_camera_icon_desc">Ikon Kamera Retro</string>
-    <string name="splash_title">ZOOM CAMERA</string>
+    <string name="splash_title">TERASFRAME</string>
     <string name="splash_tagline">KAMERA FILM RETRO</string>
-    <string name="splash_description">Bingkai dengan Zoom Box, beri warna dengan 15 gaya film retro, dan panduan AI pintar. Berikan izin kamera untuk mulai.</string>
+    <string name="splash_description">Bingkai dengan TerasFrame, beri warna dengan 13 gaya film retro, dan panduan AI pintar. Berikan izin kamera untuk mulai.</string>
     <string name="splash_rationale_description">Akses kamera ditolak. Berikan izin untuk memotret — atau aktifkan kapan saja di Pengaturan sistem.</string>
     <string name="splash_privacy_note">Foto tersimpan di perangkat • Tanpa iklan</string>
-    <string name="splash_feature_zoom">Framing Zoom Box</string>
-    <string name="splash_feature_film">15 gaya film</string>
+    <string name="splash_feature_zoom">Framing TerasFrame</string>
+    <string name="splash_feature_film">13 gaya film</string>
     <string name="splash_feature_offline">Panduan AI pintar</string>
     <string name="enable_camera">AKTIFKAN KAMERA</string>
     <string name="splash_open_settings">BUKA PENGATURAN</string>

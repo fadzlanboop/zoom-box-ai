@@ -504,7 +504,7 @@ class LutPreviewRenderer(
         destroyHalationTarget()
     }
 
-    fun drawFrame() {
+    fun drawFrame(): Boolean {
         // Upload any pending LUT slots on the GL thread. The revision check
         // (not nullness) is what observes a fade-to-null: clearing a slot is
         // a real state change that must unbind that side of the blend.
@@ -512,7 +512,7 @@ class LutPreviewRenderer(
             applyPendingLuts()
         }
 
-        val st = surfaceTexture ?: return
+        val st = surfaceTexture ?: return false
         try {
             // The external texture must be consumed once per frame before it is
             // copied. This also prevents the SurfaceTexture queue from backing
@@ -521,10 +521,10 @@ class LutPreviewRenderer(
             st.getTransformMatrix(stMatrix)
         } catch (e: Exception) {
             // SurfaceTexture may be released during a rebind; just skip this frame.
-            return
+            return false
         }
 
-        if (viewWidth <= 0 || viewHeight <= 0) return
+        if (viewWidth <= 0 || viewHeight <= 0) return false
         if (intermediateFbo == 0 ||
             intermediateWidth != viewWidth || intermediateHeight != viewHeight
         ) {
@@ -536,12 +536,13 @@ class LutPreviewRenderer(
             // but keep a live ungraded preview rather than showing a permanent
             // black screen if a vendor driver rejects the target.
             drawCameraFallback()
-            return
+            return true
         }
 
         drawCopyPass()
         drawHalationPass()
         drawEffectPass()
+        return true
     }
 
     /**
@@ -976,10 +977,18 @@ class LutPreviewRenderer(
         // foreign driver that resets it between contexts can't reintroduce
         // the rainbow banding. See onSurfaceCreated for context.
         GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        // Drain stale GL errors before upload so we detect a real 3D-texture failure
+        while (GLES20.glGetError() != GLES20.GL_NO_ERROR) {}
         GLES30.glTexImage3D(
             GLES30.GL_TEXTURE_3D, 0, GLES20.GL_RGB,
             n, n, n, 0, GLES20.GL_RGB, GLES20.GL_UNSIGNED_BYTE, buf
         )
+        val err = GLES20.glGetError()
+        if (err != GLES20.GL_NO_ERROR) {
+            Log.w(TAG, "glTexImage3D failed (0x${Integer.toHexString(err)}); disabling 3D LUT to prevent blackscreen")
+            has3dTextures = false
+            return 0
+        }
         return n
     }
 

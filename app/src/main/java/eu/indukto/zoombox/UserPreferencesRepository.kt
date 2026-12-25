@@ -50,7 +50,7 @@ enum class OutputResolution(val inSampleSize: Int) {
         /** Parse a stored enum name with a safe fallback to the default (3 MP). */
         fun fromKey(key: String?): OutputResolution =
             key?.let { name -> runCatching { valueOf(name) }.getOrNull() }
-                ?: THREE_MEGAPIXEL
+                ?: FULL
     }
 }
 
@@ -128,6 +128,7 @@ class UserPreferencesRepository(
         // absolute path) so favorites survive reinstalls the same way the
         // public MediaStore mirror does.
         private val FAVORITE_PHOTOS = stringSetPreferencesKey("favorite_photos")
+        private val DEFAULTS_V342_APPLIED = booleanPreferencesKey("defaults_v342_applied")
     }
 
     data class Settings(
@@ -135,11 +136,11 @@ class UserPreferencesRepository(
         val aspectRatio: AspectRatio = AspectRatio.DEFAULT,
         /** Active look id — see [ACTIVE_LOOK]. */
         val activeLookId: String = DEFAULT_LOOK_ID,
-        val flashMode: Int = 0,
-        val showGridLines: Boolean = false,
-        /** Plays the system camera click on the shutter. On by default. */
-        val shutterSoundEnabled: Boolean = true,
-        val showGalleryFrame: Boolean = false,
+        val flashMode: Int = 2,
+        val showGridLines: Boolean = true,
+        /** Shutter sound off by default for quiet street/AI framing. */
+        val shutterSoundEnabled: Boolean = false,
+        val showGalleryFrame: Boolean = true,
         val selfTimerMode: Int = 0,
         val doubleExposureActive: Boolean = false,
         val isFrontCamera: Boolean = false,
@@ -147,7 +148,7 @@ class UserPreferencesRepository(
         val selectedLensRole: LensRole = LensRole.PRIMARY,
         val filmStyleScrollIndex: Int = 0,
         val filmStyleScrollOffset: Int = 0,
-        val outputResolution: OutputResolution = OutputResolution.THREE_MEGAPIXEL,
+        val outputResolution: OutputResolution = OutputResolution.FULL,
         val uiStyle: UiStyle = UiStyle.GLASS,
         val favoritePhotoNames: Set<String> = emptySet()
     )
@@ -159,10 +160,10 @@ class UserPreferencesRepository(
                 try { AspectRatio.valueOf(name) } catch (_: Exception) { AspectRatio.DEFAULT }
             } ?: AspectRatio.DEFAULT,
             activeLookId = resolveLookId(prefs[ACTIVE_LOOK]),
-            flashMode = prefs[FLASH_MODE] ?: 0,
-            showGridLines = prefs[SHOW_GRID_LINES] ?: false,
-            shutterSoundEnabled = prefs[SHUTTER_SOUND] ?: true,
-            showGalleryFrame = prefs[GALLERY_FRAME] ?: false,
+            flashMode = prefs[FLASH_MODE] ?: 2,
+            showGridLines = prefs[SHOW_GRID_LINES] ?: true,
+            shutterSoundEnabled = prefs[SHUTTER_SOUND] ?: false,
+            showGalleryFrame = prefs[GALLERY_FRAME] ?: true,
             selfTimerMode = prefs[SELF_TIMER_MODE] ?: 0,
             doubleExposureActive = prefs[DOUBLE_EXPOSURE] ?: false,
             isFrontCamera = prefs[IS_FRONT_CAMERA] ?: false,
@@ -254,6 +255,30 @@ class UserPreferencesRepository(
 
     suspend fun saveUiStyle(style: UiStyle) {
         dataStore.edit { it[UI_STYLE] = style.name }
+    }
+
+
+    /**
+     * One-time preset migration for both fresh installs and APK updates (v3.4.2):
+     * Glass UI, Full resolution, 4:3, RAW off, Double Exposure off, Grid on,
+     * Shutter Sound off, Timer off, Flash off, Photo Frame on.
+     */
+    suspend fun applyV342DefaultsIfNeeded() {
+        dataStore.edit { prefs ->
+            if (prefs[DEFAULTS_V342_APPLIED] != true) {
+                prefs[UI_STYLE] = UiStyle.GLASS.name
+                prefs[RAW_MODE] = false
+                prefs[OUTPUT_RESOLUTION] = OutputResolution.FULL.name
+                prefs[ASPECT_RATIO] = AspectRatio.DEFAULT.name
+                prefs[DOUBLE_EXPOSURE] = false
+                prefs[SHOW_GRID_LINES] = true
+                prefs[SHUTTER_SOUND] = false
+                prefs[SELF_TIMER_MODE] = 0
+                prefs[FLASH_MODE] = 2
+                prefs[GALLERY_FRAME] = true
+                prefs[DEFAULTS_V342_APPLIED] = true
+            }
+        }
     }
 
     suspend fun saveFavoritePhotoNames(names: Set<String>) {

@@ -142,7 +142,7 @@ class CameraViewModel @JvmOverloads constructor(
     // decoder — the full-decode BitmapFactory branch via Options.inSampleSize,
     // and the crop-region BitmapRegionDecoder branch via the Options object
     // given to decodeRegion.
-    private val _outputResolution = MutableStateFlow(OutputResolution.THREE_MEGAPIXEL)
+    private val _outputResolution = MutableStateFlow(OutputResolution.FULL)
     val outputResolution: StateFlow<OutputResolution> = _outputResolution.asStateFlow()
 
     // ── Film-style picker scroll position ─────────────────────────────────
@@ -287,7 +287,7 @@ class CameraViewModel @JvmOverloads constructor(
         CameraProfileRegistry(getApplication<Application>(), userLookStore)
     }
 
-    private val _flashMode = MutableStateFlow(0)
+    private val _flashMode = MutableStateFlow(2)
     val flashMode: StateFlow<Int> = _flashMode.asStateFlow()
 
     private val _isFrontCamera = MutableStateFlow(false)
@@ -371,19 +371,19 @@ class CameraViewModel @JvmOverloads constructor(
 
     private val _lensSwitchTrigger = MutableStateFlow(0)
 
-    private val _showGridLines = MutableStateFlow(false)
+    private val _showGridLines = MutableStateFlow(true)
     val showGridLines: StateFlow<Boolean> = _showGridLines.asStateFlow()
 
     // Whether the shutter plays the system camera click. Defaults on so the
     // camera feels like the hardware shutter out of the box; the Settings page
     // can silence it without touching the device's system sound settings.
-    private val _shutterSoundEnabled = MutableStateFlow(true)
+    private val _shutterSoundEnabled = MutableStateFlow(false)
     val shutterSoundEnabled: StateFlow<Boolean> = _shutterSoundEnabled.asStateFlow()
 
     // Whether the in-app gallery wraps each photo in the white film-card
     // frame (phone name + EXIF strip). Defaults to off; the user opts in
     // from the Settings page.
-    private val _showGalleryFrame = MutableStateFlow(false)
+    private val _showGalleryFrame = MutableStateFlow(true)
     val showGalleryFrame: StateFlow<Boolean> = _showGalleryFrame.asStateFlow()
 
     // Chrome style for the camera controls (glass blur + rim vs flat tonal
@@ -455,6 +455,7 @@ class CameraViewModel @JvmOverloads constructor(
     init {
         viewModelScope.launch {
             try {
+                prefsRepo.applyV342DefaultsIfNeeded()
                 prefsRepo.settingsFlow.first().let { saved ->
                     _rawModeEnabled.value = saved.rawModeEnabled
                     _aspectRatio.value = saved.aspectRatio
@@ -1332,24 +1333,26 @@ class CameraViewModel @JvmOverloads constructor(
     fun resetSettingsToDefaults(): Job {
         _rawModeEnabled.value = false
         _aspectRatio.value = AspectRatio.DEFAULT
-        _outputResolution.value = OutputResolution.THREE_MEGAPIXEL
-        _showGridLines.value = false
-        _shutterSoundEnabled.value = true
+        _outputResolution.value = OutputResolution.FULL
+        _showGridLines.value = true
+        _shutterSoundEnabled.value = false
         _selfTimerMode.value = 0
-        _flashMode.value = 0
-        _showGalleryFrame.value = false
+        _flashMode.value = 2
+        _showGalleryFrame.value = true
+        _uiStyle.value = UiStyle.GLASS
         _activeExtension.value = CaptureExtension.NONE
         setDoubleExposureEnabled(false)
         clearDoubleExposureGhost()
         return viewModelScope.launch {
             prefsRepo.saveRawMode(false)
             prefsRepo.saveAspectRatio(AspectRatio.DEFAULT)
-            prefsRepo.saveOutputResolution(OutputResolution.THREE_MEGAPIXEL)
-            prefsRepo.saveShowGridLines(false)
-            prefsRepo.saveShutterSound(true)
+            prefsRepo.saveOutputResolution(OutputResolution.FULL)
+            prefsRepo.saveShowGridLines(true)
+            prefsRepo.saveShutterSound(false)
             prefsRepo.saveSelfTimerMode(0)
-            prefsRepo.saveFlashMode(0)
-            prefsRepo.saveGalleryFrame(false)
+            prefsRepo.saveFlashMode(2)
+            prefsRepo.saveGalleryFrame(true)
+            prefsRepo.saveUiStyle(UiStyle.GLASS)
             prefsRepo.saveActiveExtension(CaptureExtension.NONE)
         }
         // RAW off is always legal, so no availability re-check needed here.
