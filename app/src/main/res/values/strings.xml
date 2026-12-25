@@ -1,0 +1,276 @@
+<resources>
+    <string name="app_name">ZoomBox Camera</string>
+    <string name="camerax_attribution_label">Camera Capture and Processing</string>
+
+    <!-- Viewfinder overlays -->
+    <string name="color_balance_title">Color Balance</string>
+    <string name="wb_readout">%1$dK %2$s</string>
+    <string name="wb_auto_label">A</string>
+    <string name="wb_preset_daylight">Daylight</string>
+    <string name="wb_preset_incandescent">Incandescent</string>
+    <string name="wb_preset_shade">Shade</string>
+    <string name="exposure_title">Exposure</string>
+    <string name="ev_readout">%1$s EV</string>
+    <string name="temperature_label">Temperature</string>
+    <string name="exposure_label">Exposure</string>
+    <string name="close_label">Close</string>
+    <string name="front_lens_label">FRONT</string>
+    <string name="focal_length_mm">%1$dmm</string>
+    <string name="self_timer_seconds">%1$ds</string>
+    <string name="timer_countdown">%1$d</string>
+
+    <!-- Viewfinder action bar -->
+    <string name="settings_label">Settings</string>
+    <string name="grid_label">Grid</string>
+    <string name="timer_off_label">Timer Off</string>
+    <string name="flash_label">Flash</string>
+    <string name="flip_camera_label">Flip Camera</string>
+    <string name="last_photo_label">Last photo</string>
+    <string name="no_photos_label">No photos</string>
+
+    <!-- Splash / permission screen -->
+    <string name="retro_camera_icon_desc">Retro Camera Icon</string>
+    <string name="splash_title">ZOOM CAMERA</string>
+    <string name="splash_tagline">RETRO FILM CAMERA</string>
+    <string name="splash_description">Frame with the Zoom Box, grade with 15 retro film looks, and shoot fully offline. Grant camera access to begin.</string>
+    <string name="splash_rationale_description">Camera access was denied. Grant it to keep shooting — or enable it anytime in system Settings.</string>
+    <string name="splash_privacy_note">Offline • No ads • Photos stay on device</string>
+    <string name="splash_feature_zoom">Zoom Box framing</string>
+    <string name="splash_feature_film">15 film looks</string>
+    <string name="splash_feature_offline">Fully offline</string>
+    <string name="enable_camera">ENABLE CAMERA</string>
+    <string name="splash_open_settings">OPEN SETTINGS</string>
+    <string name="splash_footer">Zoom Cam · %1$s</string>
+
+    <!-- Film style picker -->
+    <string name="film_style">Film Style</string>
+    <string name="film_style_count">%1$d styles — tap to apply</string>
+    <!-- Closing create tile in the picker grid, and the gear on every look tile. -->
+    <string name="film_style_new">New Look</string>
+    <string name="film_style_edit_desc">Customize %1$s</string>
+
+    <!-- Delete confirmation -->
+    <string name="delete_photo_title">Delete photo?</string>
+    <string name="delete_photo_message">This photo will be permanently deleted from this device. This action cannot be undone.</string>
+    <string name="delete">Delete</string>
+    <string name="cancel">Cancel</string>
+
+    <!-- Photo viewer / gallery -->
+    <string name="close_viewfinder_desc">Close Viewfinder</string>
+    <string name="gallery_title">Gallery</string>
+    <string name="gallery_photos_suffix">photos</string>
+    <string name="gallery_selected_suffix">selected</string>
+    <string name="gallery_grid_desc">Grid view</string>
+    <string name="gallery_favorite_desc">Favorite photo</string>
+    <string name="gallery_show_more">Show more</string>
+    <string name="gallery_photo_deleted">Photo deleted</string>
+    <string name="gallery_share_failed">Couldn\'t share photo</string>
+    <string name="gallery_empty_title">No captures yet</string>
+    <string name="gallery_empty_message">Photos you take will appear here with their film data.</string>
+    <string name="gallery_empty_cta">Back to camera</string>
+    <string name="undo">Undo</string>
+    <string name="share_chooser_title">Share Retro Photo</string>
+    <string name="share_retro_capture_desc">Share retro capture</string>
+    <string name="delete_captured_photo_desc">Delete captured photo</string>
+    <string name="enlarged_capture_desc">Enlarged capture</string>
+    <string name="filmstrip_photo_desc">Filmstrip photo</string>
+    <string name="capture_not_ready">Camera isn\'t ready yet — try again in a moment</string>
+
+    <!-- Settings -->
+    <string name="close_settings_desc">Close settings</string>
+    <string name="settings_subtitle">Film looks, framing &amp; capture</string>
+    <string name="language_label">Language</string>
+    <string name="language_helper">Choose your app display language</string>
+    <string name="ui_style_label">Interface style</string>
+    <string name="ui_style_glass">Glass</string>
+    <string name="ui_style_material">Material</string>
+    <string name="ui_style_helper_glass">Blurred glass controls over the live scene</string>
+    <string name="ui_style_helper_material">Flat tonal Material controls and bold shapes</string>
+    <string name="capture_section">CAPTURE</string>
+    <string name="raw_format_label">RAW Format</string>
+    <string name="raw_format_subtitle">Capture unprocessed sensor data for professional editing (DNG)</string>
+    <string name="raw_unavailable_front">Not available on the front camera</string>
+    <string name="raw_unavailable_lens">This lens doesn\'t support RAW</string>
+    <string name="resolution_vintage_title">0.8 MP</string>
+    <string name="resolution_vintage_sub">Digicam</string>
+    <string name="resolution_fast_title">3 MP</string>
+    <string name="resolution_fast_sub">Fast</string>
+    <string name="resolution_full_title">Full</string>
+    <string name="resolution_full_sub">Max</string>
+    <string name="aspect_ratio_section">ASPECT RATIO</string>
+    <string name="aspect_ratio_standard">Standard</string>
+    <string name="aspect_ratio_tall">Tall</string>
+    <string name="aspect_ratio_wide">Wide</string>
+    <string name="aspect_ratio_square">Square</string>
+    <string name="enhance_section">ENHANCE</string>
+    <string name="extension_label">Night &amp; HDR boost</string>
+    <string name="extension_subtitle_none">Standard processing</string>
+    <string name="extension_subtitle_hdr">OEM HDR — wider dynamic range</string>
+    <string name="extension_subtitle_bokeh">OEM portrait blur</string>
+    <string name="extension_subtitle_auto">Let the device pick the best mode</string>
+    <string name="extension_none">Off</string>
+    <string name="extension_hdr">HDR</string>
+    <string name="extension_bokeh">Blur</string>
+    <string name="extension_auto">Auto</string>
+    <string name="viewfinder_section">VIEWFINDER</string>
+    <string name="grid_lines_label">Grid lines</string>
+    <string name="grid_lines_subtitle">Rule-of-thirds overlay while framing</string>
+    <string name="shutter_sound_label">Shutter sound</string>
+    <string name="shutter_sound_subtitle">Click when a photo is taken</string>
+    <string name="backdrop_blur_label">Backdrop blur</string>
+    <string name="backdrop_blur_subtitle">Frosted glass behind the bubble and panels</string>
+    <string name="self_timer_label">Self timer</string>
+    <string name="self_timer_off">Off</string>
+    <string name="self_timer_desc_off">Shutter fires instantly.</string>
+    <string name="self_timer_desc_on">%1$ds countdown before each shot.</string>
+    <string name="flash_section">FLASH</string>
+    <string name="flash_label_settings">Flash mode</string>
+    <string name="flash_auto">Auto</string>
+    <string name="flash_on">On</string>
+    <string name="flash_off">Off</string>
+    <string name="flash_desc_auto">Fires only in low light.</string>
+    <string name="flash_desc_on">Always fires.</string>
+    <string name="flash_desc_off">Never fires.</string>
+    <string name="gallery_section">GALLERY</string>
+    <!-- Double exposure: each shot is composited over the previous one -->
+    <string name="double_exposure_label">Double Exposure</string>
+    <string name="double_exposure_subtitle">Blend every shot with the one before it</string>
+    <string name="double_exposure_subtitle_warming">Next shot blends with the previous frame</string>
+
+    <string name="photo_frame_label">Photo Frame</string>
+    <string name="photo_frame_subtitle">Add the film-card frame in the gallery and bake it into saved photos</string>
+    <string name="about_section">ABOUT</string>
+    <string name="app_version_label">ZoomBox Camera version</string>
+    <string name="reset_settings_label">Reset to defaults</string>
+    <string name="reset_settings_subtitle">Restore factory capture &amp; viewfinder settings</string>
+    <string name="reset_settings_action">Reset</string>
+    <string name="zoom_camera_footer">Zoom • Camera</string>
+
+    <!-- Legal & compliance (GDPR) — surfaced from Settings → About. -->
+    <string name="legal_section">LEGAL</string>
+    <string name="legal_back_desc">Back to settings</string>
+    <string name="privacy_title">Privacy</string>
+    <string name="licenses_title">Licenses</string>
+
+    <string name="settings_privacy_label">Privacy (GDPR)</string>
+    <string name="settings_privacy_subtitle">What this app does and does not collect</string>
+    <string name="settings_licenses_label">Open-source licenses</string>
+    <string name="settings_licenses_subtitle">GPL-3.0 app · Apache-2.0 libraries</string>
+
+    <!-- Privacy summary (see docs/play-store/PRIVACY_POLICY.md for the full
+         store-listing version). -->
+    <string name="privacy_h_about">About this app</string>
+    <string name="privacy_p_about">ZoomBox Camera is an offline camera app. It declares no internet permission, so Android blocks all network access: the app cannot transmit data anywhere. There are no ads, no analytics, no trackers and no crash reporting.</string>
+    <string name="privacy_h_photos">Photos &amp; camera</string>
+    <string name="privacy_p_photos">Photos are captured, processed and stored only on your device (in Pictures/ZoomBoxCamera/ and the app\'s private storage). The app never writes your location or GPS coordinates into photos. A photo leaves your device only when you share it yourself.</string>
+    <string name="privacy_h_permissions">Permissions</string>
+    <string name="privacy_p_permissions">Camera: required to take photos, requested on first launch. The app requests no photo-library permission: the gallery lists only the photos this installation saved. There is no background access — every read or write is triggered by you in the app.</string>
+    <string name="privacy_h_backup">Backups</string>
+    <string name="privacy_p_backup">Your camera settings (film look, grid lines, etc.) may be included in Android\'s automatic device backup, which is stored in your Google account and visible only to you. Photos are excluded from backups. You can turn backups off in Android system settings.</string>
+    <string name="privacy_h_nodata">No data reaches the developer</string>
+    <string name="privacy_p_nodata">The developer receives no data from you: no account, no identifiers, no crash logs, no usage statistics. There is therefore no data the developer could access, correct, export or delete for you. To remove your data, delete photos in the gallery or uninstall the app, which removes all remaining app data.</string>
+    <string name="privacy_h_children">Children</string>
+    <string name="privacy_p_children">This app is not directed at children under 13 and does not collect personal data from any user of any age.</string>
+    <string name="privacy_h_rights">Your rights &amp; contact</string>
+    <string name="privacy_p_rights">Under the EU General Data Protection Regulation you have rights of access, rectification, erasure, restriction of processing, data portability and objection, plus the right to lodge a complaint with a supervisory authority (in Germany: the data protection authority of your federal state). Because the developer holds no personal data about you, there is nothing to exercise these rights against on the developer side.</string>
+
+    <!-- Open-source licenses -->
+    <string name="licenses_h_app">This app</string>
+    <string name="licenses_p_app">ZoomBox Camera — Copyright © 2026 Indukto.\n\nLicensed under the GNU General Public License v3.0 (GPL-3.0). Source code: https://github.com/Indukto/zoom-box.\n\nThis program comes with ABSOLUTELY NO WARRANTY. This is free software, and you are welcome to redistribute it under certain conditions; see the license text.</string>
+    <string name="licenses_h_libs">Open-source libraries</string>
+    <string name="licenses_p_libs">Built on Apache License 2.0 components of the Android/Jetpack ecosystem: Jetpack Compose, Material 3, CameraX, Lifecycle, DataStore, Core — plus Coil, Accompanist Permissions, Haze and kotlinx.coroutines (JSON parsing uses the Android framework\'s org.json). Film-look LUTs: MIT, see the LUT notice packaged with the app.</string>
+    <string name="licenses_h_texts">License texts</string>
+    <string name="licenses_p_texts">Apache-2.0: apache.org/licenses/LICENSE-2.0\nMIT: opensource.org/licenses/MIT\nGPL-3.0: gnu.org/licenses/gpl-3.0.html</string>
+    <!-- Film Looks: the bundled looks are assets, the user's own looks are
+         editable documents stored alongside them (see UserLookStore), and a
+         look may point at a `.cube` the user imported (see UserLutStore). -->
+    <string name="look_editor_delete_title">Delete look?</string>
+    <string name="look_editor_delete_message">%1$s will be removed from the film-style picker. This cannot be undone.</string>
+    <string name="look_editor_title_new">New Look</string>
+    <string name="look_editor_title_edit">Edit Look</string>
+    <string name="look_editor_name_label">Name</string>
+    <string name="look_editor_save">Save</string>
+    <string name="look_editor_name_hint">My Look</string>
+    <string name="look_editor_based_on">Based on %1$s</string>
+    <string name="look_editor_based_on_none">Starting from scratch</string>
+    <string name="look_editor_name_required">Name the look to save it</string>
+    <string name="look_editor_neutral_warning">This look grades nothing yet — move a slider.</string>
+    <!-- LUT row: the `.cube` the look grades through, bundled or imported. -->
+    <string name="look_editor_lut_label">LUT</string>
+    <string name="look_editor_lut_none">None — sliders only</string>
+    <string name="look_editor_lut_bundled">%1$s (bundled)</string>
+    <string name="look_editor_lut_imported">%1$s (your file)</string>
+    <string name="look_editor_lut_choose">Load .cube</string>
+    <string name="look_editor_lut_clear">Remove</string>
+    <string name="look_editor_lut_error">That file could not be read as a .cube LUT.</string>
+    <string name="look_slider_lut_strength">LUT strength</string>
+    <string name="look_editor_delete">Delete this look</string>
+    <string name="look_editor_restore">Restore original</string>
+    <string name="look_editor_restore_title">Restore original?</string>
+    <string name="look_editor_restore_message">%1$s will return to its original bundled grade. Your changes to it will be removed.</string>
+    <string name="look_editor_section_tone">Tone</string>
+    <string name="look_editor_section_color">Color</string>
+    <string name="look_editor_section_halation">Halation</string>
+    <string name="look_editor_section_split">Split Toning</string>
+    <string name="look_editor_section_artifacts">Grain &amp; Artifacts</string>
+    <string name="look_editor_tab_look">Look</string>
+    <string name="look_editor_tab_color">Color</string>
+    <string name="look_editor_tab_texture">Texture</string>
+    <string name="look_slider_film_curve">Film curve</string>
+    <string name="look_slider_contrast">Contrast</string>
+    <string name="look_slider_saturation">Saturation</string>
+    <string name="look_slider_vibrance">Vibrance</string>
+    <string name="look_slider_highlight_rolloff">Highlight roll-off</string>
+    <string name="look_slider_fade">Fade</string>
+    <string name="look_slider_vignette">Vignette</string>
+    <string name="look_slider_bloom">Bloom</string>
+    <string name="look_slider_fringing">Fringing</string>
+    <string name="look_slider_soft_focus">Soft focus</string>
+    <string name="look_slider_milky">Milky haze</string>
+    <string name="look_slider_halation">Strength</string>
+    <string name="look_slider_halation_radius">Radius</string>
+    <string name="look_slider_shadow_strength">Shadow strength</string>
+    <string name="look_slider_highlight_strength">Highlight strength</string>
+    <string name="look_slider_red">Red</string>
+    <string name="look_slider_green">Green</string>
+    <string name="look_slider_blue">Blue</string>
+    <string name="look_slider_grain">Grain</string>
+    <string name="look_slider_grain_chroma">Grain color</string>
+    <string name="look_slider_grain_size">Grain size</string>
+    <string name="look_slider_dust">Dust</string>
+    <string name="look_slider_scratch">Scratches</string>
+    <string name="look_slider_light_leak">Light leak</string>
+    <string name="look_slider_decrease_desc">Decrease %1$s</string>
+    <string name="look_slider_increase_desc">Increase %1$s</string>
+
+    <!-- Bug report: copies device/camera/settings as Markdown for GitHub issues. -->
+    <string name="bug_report_label">Copy bug report</string>
+    <string name="bug_report_subtitle">Device, camera and settings for GitHub issues</string>
+    <string name="bug_report_copied">Bug report copied — paste it into your GitHub issue</string>
+
+    <!-- AI Framing & Resilient Backup UI -->
+    <string name="ai_btn_auto">AI Auto</string>
+    <string name="ai_btn_scanning">Scanning…</string>
+    <string name="ai_stage_select_subject">Want to shoot %1$s? Tap a box below.</string>
+    <string name="ai_stage_align_camera">Move phone gently until the live square locks into the target</string>
+    <string name="ai_stage_align_no_sensor">Orientation sensor unavailable — tap Lock Now to apply framing</string>
+    <string name="ai_stage_locked">Locked! %1$s • %2$s×</string>
+    <string name="ai_btn_lock_now">Lock Now</string>
+    <string name="ai_btn_cutout">Cutout</string>
+    <string name="ai_dialog_title">AI Composition Guide</string>
+    <string name="ai_dialog_engine">Engine</string>
+    <string name="ai_dialog_sensor">Sensor</string>
+    <string name="ai_dialog_subject">Subject</string>
+    <string name="ai_dialog_composition">Composition</string>
+    <string name="ai_dialog_zoom_decision">AI Zoom Decision</string>
+    <string name="ai_dialog_framing_tips">Framing &amp; Angle Tips</string>
+    <string name="ai_dialog_toggle_autozoom_title">Smart Auto-Zoom</string>
+    <string name="ai_dialog_toggle_autozoom_sub">Auto zoom-in or pull back to 1.0× once locked</string>
+    <string name="ai_dialog_toggle_sound_title">Lock Sound ("Ting!")</string>
+    <string name="ai_dialog_toggle_sound_sub">Play bell chime when the target square aligns</string>
+    <string name="ai_dialog_rescan">Rescan</string>
+    <string name="ai_dialog_done">Done</string>
+    <string name="ai_dialog_retry">Try Scanning Again</string>
+    <string name="ai_dialog_start_scan">Start Interactive Scan</string>
+    <string name="ai_dialog_empty_desc">Tap AI Auto to detect subjects, align the live square until you hear "Ting!", and auto-adjust zoom for the best angle. Includes automatic Backup AI &amp; Offline fallback.</string>
+</resources>

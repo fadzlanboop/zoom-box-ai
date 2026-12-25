@@ -1,0 +1,270 @@
+<resources>
+    <string name="app_name">ZoomBox Camera</string>
+    <string name="camerax_attribution_label">Pengambilan &amp; Pemrosesan Kamera</string>
+
+    <!-- Viewfinder overlays -->
+    <string name="color_balance_title">Keseimbangan Warna</string>
+    <string name="wb_readout">%1$dK %2$s</string>
+    <string name="wb_auto_label">A</string>
+    <string name="wb_preset_daylight">Siang Hari</string>
+    <string name="wb_preset_incandescent">Pijar</string>
+    <string name="wb_preset_shade">Teduh</string>
+    <string name="exposure_title">Eksposur</string>
+    <string name="ev_readout">%1$s EV</string>
+    <string name="temperature_label">Suhu Warna</string>
+    <string name="exposure_label">Eksposur</string>
+    <string name="close_label">Tutup</string>
+    <string name="front_lens_label">DEPAN</string>
+    <string name="focal_length_mm">%1$dmm</string>
+    <string name="self_timer_seconds">%1$dd</string>
+    <string name="timer_countdown">%1$d</string>
+
+    <!-- Viewfinder action bar -->
+    <string name="settings_label">Pengaturan</string>
+    <string name="grid_label">Grid</string>
+    <string name="timer_off_label">Timer Mati</string>
+    <string name="flash_label">Kilat</string>
+    <string name="flip_camera_label">Balik Kamera</string>
+    <string name="last_photo_label">Foto terakhir</string>
+    <string name="no_photos_label">Belum ada foto</string>
+
+    <!-- Splash / permission screen -->
+    <string name="retro_camera_icon_desc">Ikon Kamera Retro</string>
+    <string name="splash_title">ZOOM CAMERA</string>
+    <string name="splash_tagline">KAMERA FILM RETRO</string>
+    <string name="splash_description">Bingkai dengan Zoom Box, beri warna dengan 15 gaya film retro, dan panduan AI pintar. Berikan izin kamera untuk mulai.</string>
+    <string name="splash_rationale_description">Akses kamera ditolak. Berikan izin untuk memotret — atau aktifkan kapan saja di Pengaturan sistem.</string>
+    <string name="splash_privacy_note">Foto tersimpan di perangkat • Tanpa iklan</string>
+    <string name="splash_feature_zoom">Framing Zoom Box</string>
+    <string name="splash_feature_film">15 gaya film</string>
+    <string name="splash_feature_offline">Panduan AI pintar</string>
+    <string name="enable_camera">AKTIFKAN KAMERA</string>
+    <string name="splash_open_settings">BUKA PENGATURAN</string>
+    <string name="splash_footer">Zoom Cam · %1$s</string>
+
+    <!-- Film style picker -->
+    <string name="film_style">Gaya Film</string>
+    <string name="film_style_count">%1$d gaya — ketuk untuk menerapkan</string>
+    <string name="film_style_new">Gaya Baru</string>
+    <string name="film_style_edit_desc">Sesuaikan %1$s</string>
+
+    <!-- Delete confirmation -->
+    <string name="delete_photo_title">Hapus foto?</string>
+    <string name="delete_photo_message">Foto ini akan dihapus permanen dari perangkat. Tindakan ini tidak dapat dibatalkan.</string>
+    <string name="delete">Hapus</string>
+    <string name="cancel">Batal</string>
+
+    <!-- Photo viewer / gallery -->
+    <string name="close_viewfinder_desc">Tutup Jendela Bidik</string>
+    <string name="gallery_title">Galeri</string>
+    <string name="gallery_photos_suffix">foto</string>
+    <string name="gallery_selected_suffix">dipilih</string>
+    <string name="gallery_grid_desc">Tampilan kisi</string>
+    <string name="gallery_favorite_desc">Favoritkan foto</string>
+    <string name="gallery_show_more">Tampilkan lebih banyak</string>
+    <string name="gallery_photo_deleted">Foto dihapus</string>
+    <string name="gallery_share_failed">Gagal membagikan foto</string>
+    <string name="gallery_empty_title">Belum ada foto</string>
+    <string name="gallery_empty_message">Foto yang kamu ambil akan tampil di sini lengkap dengan data filmnya.</string>
+    <string name="gallery_empty_cta">Kembali ke kamera</string>
+    <string name="undo">Urungkan</string>
+    <string name="share_chooser_title">Bagikan Foto Retro</string>
+    <string name="share_retro_capture_desc">Bagikan foto retro</string>
+    <string name="delete_captured_photo_desc">Hapus foto ini</string>
+    <string name="enlarged_capture_desc">Foto diperbesar</string>
+    <string name="filmstrip_photo_desc">Foto filmstrip</string>
+    <string name="capture_not_ready">Kamera belum siap — coba sebentar lagi</string>
+
+    <!-- Settings -->
+    <string name="close_settings_desc">Tutup pengaturan</string>
+    <string name="settings_subtitle">Gaya film, framing &amp; kamera</string>
+    <string name="language_label">Bahasa</string>
+    <string name="language_helper">Pilih bahasa tampilan aplikasi</string>
+    <string name="ui_style_label">Gaya antarmuka</string>
+    <string name="ui_style_glass">Kaca</string>
+    <string name="ui_style_material">Material</string>
+    <string name="ui_style_helper_glass">Kontrol kaca buram di atas kamera langsung</string>
+    <string name="ui_style_helper_material">Kontrol Material datar dengan bentuk tegas</string>
+    <string name="capture_section">PEMOTRETAN</string>
+    <string name="raw_format_label">Format RAW</string>
+    <string name="raw_format_subtitle">Simpan data sensor mentah untuk edit profesional (DNG)</string>
+    <string name="raw_unavailable_front">Tidak tersedia di kamera depan</string>
+    <string name="raw_unavailable_lens">Lensa ini tidak mendukung RAW</string>
+    <string name="resolution_vintage_title">0.8 MP</string>
+    <string name="resolution_vintage_sub">Digicam</string>
+    <string name="resolution_fast_title">3 MP</string>
+    <string name="resolution_fast_sub">Cepat</string>
+    <string name="resolution_full_title">Penuh</string>
+    <string name="resolution_full_sub">Maks</string>
+    <string name="aspect_ratio_section">RASIO ASPEK</string>
+    <string name="aspect_ratio_standard">Standar</string>
+    <string name="aspect_ratio_tall">Tinggi</string>
+    <string name="aspect_ratio_wide">Lebar</string>
+    <string name="aspect_ratio_square">Persegi</string>
+    <string name="enhance_section">PENINGKATAN</string>
+    <string name="extension_label">Peningkatan Malam &amp; HDR</string>
+    <string name="extension_subtitle_none">Pemrosesan standar</string>
+    <string name="extension_subtitle_hdr">HDR bawaan — rentang dinamis lebih luas</string>
+    <string name="extension_subtitle_bokeh">Efek blur potret bawaan</string>
+    <string name="extension_subtitle_auto">Biarkan perangkat memilih mode terbaik</string>
+    <string name="extension_none">Mati</string>
+    <string name="extension_hdr">HDR</string>
+    <string name="extension_bokeh">Blur</string>
+    <string name="extension_auto">Otomatis</string>
+    <string name="viewfinder_section">JENDELA BIDIK</string>
+    <string name="grid_lines_label">Garis grid</string>
+    <string name="grid_lines_subtitle">Panduan rule-of-thirds saat membingkai</string>
+    <string name="shutter_sound_label">Suara rana</string>
+    <string name="shutter_sound_subtitle">Bunyi klik saat foto diambil</string>
+    <string name="backdrop_blur_label">Blur latar belakang</string>
+    <string name="backdrop_blur_subtitle">Efek kaca buram di belakang panel kontrol</string>
+    <string name="self_timer_label">Timer mandiri</string>
+    <string name="self_timer_off">Mati</string>
+    <string name="self_timer_desc_off">Foto diambil seketika.</string>
+    <string name="self_timer_desc_on">Hitung mundur %1$d detik sebelum memotret.</string>
+    <string name="flash_section">KILAT</string>
+    <string name="flash_label_settings">Mode kilat</string>
+    <string name="flash_auto">Otomatis</string>
+    <string name="flash_on">Nyala</string>
+    <string name="flash_off">Mati</string>
+    <string name="flash_desc_auto">Menyala hanya saat kurang cahaya.</string>
+    <string name="flash_desc_on">Selalu menyala.</string>
+    <string name="flash_desc_off">Tidak pernah menyala.</string>
+    <string name="gallery_section">GALERI</string>
+    <string name="double_exposure_label">Eksposur Ganda</string>
+    <string name="double_exposure_subtitle">Padukan setiap foto dengan foto sebelumnya</string>
+    <string name="double_exposure_subtitle_warming">Foto berikutnya akan dipadukan dengan frame sebelumnya</string>
+
+    <string name="photo_frame_label">Bingkai Foto</string>
+    <string name="photo_frame_subtitle">Tambahkan bingkai kartu film di galeri dan pada foto yang disimpan</string>
+    <string name="about_section">TENTANG</string>
+    <string name="app_version_label">Versi ZoomBox Camera</string>
+    <string name="reset_settings_label">Reset ke bawaan</string>
+    <string name="reset_settings_subtitle">Kembalikan pengaturan kamera &amp; jendela bidik awal</string>
+    <string name="reset_settings_action">Reset</string>
+    <string name="zoom_camera_footer">Zoom • Camera</string>
+
+    <!-- Legal & compliance -->
+    <string name="legal_section">HUKUM</string>
+    <string name="legal_back_desc">Kembali ke pengaturan</string>
+    <string name="privacy_title">Privasi</string>
+    <string name="licenses_title">Lisensi</string>
+
+    <string name="settings_privacy_label">Privasi (GDPR)</string>
+    <string name="settings_privacy_subtitle">Data yang digunakan dan tidak dikumpulkan aplikasi</string>
+    <string name="settings_licenses_label">Lisensi open-source</string>
+    <string name="settings_licenses_subtitle">Aplikasi GPL-3.0 · Pustaka Apache-2.0</string>
+
+    <string name="privacy_h_about">Tentang aplikasi ini</string>
+    <string name="privacy_p_about">ZoomBox Camera menyimpan semua foto langsung di perangkatmu tanpa iklan, pelacak, atau analitik. Akses internet hanya digunakan saat kamu menekan tombol AI Framing atau Siluet Hologram.</string>
+    <string name="privacy_h_photos">Foto &amp; kamera</string>
+    <string name="privacy_p_photos">Foto diambil, diproses, dan disimpan di perangkatmu (Pictures/ZoomBoxCamera/). Aplikasi tidak menyimpan lokasi GPS pada foto.</string>
+    <string name="privacy_h_permissions">Izin</string>
+    <string name="privacy_p_permissions">Kamera: diperlukan untuk memotret. Internet: hanya dipakai saat kamu meminta panduan komposisi AI atau memotong latar foto referensi.</string>
+    <string name="privacy_h_backup">Cadangan</string>
+    <string name="privacy_p_backup">Pengaturan kamera dapat ikut dalam cadangan otomatis Android di akun Google-mu. Foto tidak disertakan dalam cadangan tersebut.</string>
+    <string name="privacy_h_nodata">Tidak ada akun yang diperlukan</string>
+    <string name="privacy_p_nodata">Aplikasi ini tidak membutuhkan pendaftaran akun. Hapus foto dari galeri atau hapus aplikasi untuk membersihkan seluruh data.</string>
+    <string name="privacy_h_children">Anak-anak</string>
+    <string name="privacy_p_children">Aplikasi ini tidak mengumpulkan data pribadi dari pengguna mana pun.</string>
+    <string name="privacy_h_rights">Hak pengguna &amp; kontak</string>
+    <string name="privacy_p_rights">Kamu memiliki kendali penuh atas foto dan pengaturan di perangkatmu sendiri.</string>
+
+    <!-- Open-source licenses -->
+    <string name="licenses_h_app">Aplikasi ini</string>
+    <string name="licenses_p_app">ZoomBox Camera — Copyright © 2026 Indukto.\n\nDilisensikan di bawah GNU General Public License v3.0 (GPL-3.0). Kode sumber: https://github.com/Indukto/zoom-box.</string>
+    <string name="licenses_h_libs">Pustaka open-source</string>
+    <string name="licenses_p_libs">Dibangun dengan Jetpack Compose, Material 3, CameraX, Lifecycle, DataStore, Core, Coil, Accompanist Permissions, Haze, dan kotlinx.coroutines.</string>
+    <string name="licenses_h_texts">Teks lisensi</string>
+    <string name="licenses_p_texts">Apache-2.0: apache.org/licenses/LICENSE-2.0\nMIT: opensource.org/licenses/MIT\nGPL-3.0: gnu.org/licenses/gpl-3.0.html</string>
+
+    <!-- Film Looks Editor -->
+    <string name="look_editor_delete_title">Hapus gaya?</string>
+    <string name="look_editor_delete_message">%1$s akan dihapus dari pemilih gaya film. Tindakan ini tidak dapat dibatalkan.</string>
+    <string name="look_editor_title_new">Gaya Baru</string>
+    <string name="look_editor_title_edit">Edit Gaya</string>
+    <string name="look_editor_name_label">Nama</string>
+    <string name="look_editor_save">Simpan</string>
+    <string name="look_editor_name_hint">Gaya Saya</string>
+    <string name="look_editor_based_on">Berdasarkan %1$s</string>
+    <string name="look_editor_based_on_none">Mulai dari awal</string>
+    <string name="look_editor_name_required">Beri nama gaya untuk menyimpan</string>
+    <string name="look_editor_neutral_warning">Gaya ini belum memiliki perubahan — geser salah satu slider.</string>
+    <string name="look_editor_lut_label">LUT</string>
+    <string name="look_editor_lut_none">Tidak ada — hanya slider</string>
+    <string name="look_editor_lut_bundled">%1$s (bawaan)</string>
+    <string name="look_editor_lut_imported">%1$s (file kamu)</string>
+    <string name="look_editor_lut_choose">Muat .cube</string>
+    <string name="look_editor_lut_clear">Hapus</string>
+    <string name="look_editor_lut_error">File tersebut tidak dapat dibaca sebagai LUT .cube.</string>
+    <string name="look_slider_lut_strength">Kekuatan LUT</string>
+    <string name="look_editor_delete">Hapus gaya ini</string>
+    <string name="look_editor_restore">Kembalikan asli</string>
+    <string name="look_editor_restore_title">Kembalikan ke asli?</string>
+    <string name="look_editor_restore_message">%1$s akan kembali ke pengaturan bawaan. Semua perubahanmu akan dihapus.</string>
+    <string name="look_editor_section_tone">Nada</string>
+    <string name="look_editor_section_color">Warna</string>
+    <string name="look_editor_section_halation">Halation</string>
+    <string name="look_editor_section_split">Split Toning</string>
+    <string name="look_editor_section_artifacts">Grain &amp; Tekstur</string>
+    <string name="look_editor_tab_look">Tampilan</string>
+    <string name="look_editor_tab_color">Warna</string>
+    <string name="look_editor_tab_texture">Tekstur</string>
+    <string name="look_slider_film_curve">Kurva film</string>
+    <string name="look_slider_contrast">Kontras</string>
+    <string name="look_slider_saturation">Saturasi</string>
+    <string name="look_slider_vibrance">Vibrance</string>
+    <string name="look_slider_highlight_rolloff">Roll-off sorotan</string>
+    <string name="look_slider_fade">Pudar</string>
+    <string name="look_slider_vignette">Vignette</string>
+    <string name="look_slider_bloom">Bloom</string>
+    <string name="look_slider_fringing">Fringing</string>
+    <string name="look_slider_soft_focus">Fokus lembut</string>
+    <string name="look_slider_milky">Kabut lembut</string>
+    <string name="look_slider_halation">Kekuatan</string>
+    <string name="look_slider_halation_radius">Radius</string>
+    <string name="look_slider_shadow_strength">Kekuatan bayangan</string>
+    <string name="look_slider_highlight_strength">Kekuatan sorotan</string>
+    <string name="look_slider_red">Merah</string>
+    <string name="look_slider_green">Hijau</string>
+    <string name="look_slider_blue">Biru</string>
+    <string name="look_slider_grain">Grain</string>
+    <string name="look_slider_grain_chroma">Warna grain</string>
+    <string name="look_slider_grain_size">Ukuran grain</string>
+    <string name="look_slider_dust">Debu</string>
+    <string name="look_slider_scratch">Goresan</string>
+    <string name="look_slider_light_leak">Bocor cahaya</string>
+    <string name="look_slider_decrease_desc">Kurangi %1$s</string>
+    <string name="look_slider_increase_desc">Tambah %1$s</string>
+
+    <!-- Bug report -->
+    <string name="bug_report_label">Salin laporan bug</string>
+    <string name="bug_report_subtitle">Info perangkat, kamera &amp; pengaturan untuk GitHub issue</string>
+    <string name="bug_report_copied">Laporan bug disalin — tempelkan ke GitHub issue kamu</string>
+
+    <!-- AI Framing & Resilient Backup UI -->
+    <string name="ai_btn_auto">AI Auto</string>
+    <string name="ai_btn_scanning">Scan…</string>
+    <string name="ai_stage_select_subject">Mau foto %1$s? Ketuk kotak subjek di bawah.</string>
+    <string name="ai_stage_align_camera">Geser HP perlahan sampai kotak pas menyatu ke kotak target</string>
+    <string name="ai_stage_align_no_sensor">Sensor orientasi tidak tersedia — ketuk Kunci Langsung</string>
+    <string name="ai_stage_locked">Pas! %1$s • %2$s×</string>
+    <string name="ai_btn_lock_now">Kunci Langsung</string>
+    <string name="ai_btn_cutout">Siluet</string>
+    <string name="ai_dialog_title">Panduan Komposisi AI</string>
+    <string name="ai_dialog_engine">Mesin</string>
+    <string name="ai_dialog_sensor">Sensor</string>
+    <string name="ai_dialog_subject">Subjek</string>
+    <string name="ai_dialog_composition">Komposisi</string>
+    <string name="ai_dialog_zoom_decision">Keputusan Zoom AI</string>
+    <string name="ai_dialog_framing_tips">Tips Framing &amp; Angle</string>
+    <string name="ai_dialog_toggle_autozoom_title">Smart Auto-Zoom</string>
+    <string name="ai_dialog_toggle_autozoom_sub">Otomatis zoom masuk atau mundur 1.0× saat pas</string>
+    <string name="ai_dialog_toggle_sound_title">Suara Kunci ("Ting!")</string>
+    <string name="ai_dialog_toggle_sound_sub">Bunyikan lonceng saat kotak target terkunci</string>
+    <string name="ai_dialog_rescan">Scan Ulang</string>
+    <string name="ai_dialog_done">Selesai</string>
+    <string name="ai_dialog_retry">Coba Scan Lagi</string>
+    <string name="ai_dialog_start_scan">Mulai Scan Interaktif</string>
+    <string name="ai_dialog_empty_desc">Ketuk AI Auto untuk deteksi subjek, luruskan kotak panduan hingga bunyi "Ting!", dan atur zoom otomatis ke angle terbaik. Dilengkapi backup otomatis (Backup AI &amp; Mode Offline).</string>
+</resources>
