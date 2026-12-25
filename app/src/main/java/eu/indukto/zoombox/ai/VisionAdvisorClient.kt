@@ -58,7 +58,7 @@ object VisionAdvisorClient {
         return "Pro photographer camera director (zoom ${zStr}x, base 23mm). " +
             "Identify 1-3 real visible subjects (exact object name, e.g. Motor/Kucing/Orang/Kopi/Gedung), lighting, and best dynamic focal length (1.0x=23mm wide, 1.2-1.4x=28-32mm scenic, 1.5-1.7x=35-39mm thirds, 2.2x=50mm hero/natural frame, 2.8x=65mm tele). " +
             "Reply ONLY minified JSON (no markdown) with user text in $lang: " +
-            "{"lightingNote":"short tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[top,left,bottom,right],"angleTip":"short tip","zoomReason":"short mm reason","angles":[{"label":"Thirds 35mm","zoom":1.5,"rule":"RULE_OF_THIRDS","targetX":0.33,"targetY":0.38,"box":[top,left,bottom,right],"composition":"Rule of Thirds","tip":"short tip"},{"label":"Hero 50mm","zoom":2.2,"rule":"GOLDEN_RATIO","targetX":0.5,"targetY":0.42,"box":[top,left,bottom,right],"composition":"Golden Ratio","tip":"short tip"}]}]} " +
+            """{"lightingNote":"short tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[top,left,bottom,right],"angleTip":"short tip","zoomReason":"short mm reason","angles":[{"label":"Thirds 35mm","zoom":1.5,"rule":"RULE_OF_THIRDS","targetX":0.33,"targetY":0.38,"box":[top,left,bottom,right],"composition":"Rule of Thirds","tip":"short tip"},{"label":"Hero 50mm","zoom":2.2,"rule":"GOLDEN_RATIO","targetX":0.5,"targetY":0.42,"box":[top,left,bottom,right],"composition":"Golden Ratio","tip":"short tip"}]}]} """ +
             "Normalize box & target coords to 0.0..1.0. Zoom 1.0..3.5."
     }
 
