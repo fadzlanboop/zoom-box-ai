@@ -372,12 +372,8 @@ fun AiTopStatusBar(
         AiFlowStage.LOCKED -> {
             if (result != null && aiState.showBoxOverlay) {
                 val ruleLabel = if (isIndonesian) result.rule.labelId else result.rule.labelEn
-                val base = stringResource(
-                    R.string.ai_stage_locked,
-                    result.subject,
-                    String.format(Locale.US, "%.1f", result.suggestedZoom)
-                )
-                "$base • $ruleLabel"
+                val zoomStr = String.format(Locale.US, "%.1f", result.suggestedZoom)
+                if (isIndonesian) "Pas! ${zoomStr}× • $ruleLabel" else "Locked! ${zoomStr}× • $ruleLabel"
             } else null
         }
         else -> null
@@ -870,17 +866,7 @@ fun AiViewfinderOverlay(
                     }
                 }
             }
-            AiFlowStage.LOCKED -> {
-                if (result != null && aiState.showBoxOverlay) {
-                    val ruleLabel = if (isIndonesian) result.rule.labelId else result.rule.labelEn
-                    val base = stringResource(
-                        R.string.ai_stage_locked,
-                        result.subject,
-                        String.format(Locale.US, "%.1f", result.suggestedZoom)
-                    )
-                    "$base • $ruleLabel"
-                } else null
-            }
+            AiFlowStage.LOCKED -> null
             else -> null
         }
 
@@ -1212,27 +1198,7 @@ fun AiViewfinderOverlay(
                 drawLine(AccentYellow, Offset(r.x, r.y), Offset(r.x, r.y - cornerLen), bracketStroke, StrokeCap.Round)
             }
 
-            // Subject label pill anchored cleanly above tracked subject box (GudoCam style)
-            Box(
-                modifier = Modifier
-                    .offset(
-                        x = (containerW * animLeft).coerceIn(8.dp, (containerW - 196.dp).coerceAtLeast(8.dp)),
-                        y = (containerH * animTop - 24.dp).coerceIn(10.dp, (containerH - 165.dp).coerceAtLeast(10.dp))
-                    )
-                    .widthIn(max = 172.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(AccentYellow)
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = result.subject,
-                    color = Color(0xFF16130A),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            // Clean yellow tracking box only (no subject text label pill on viewfinder)
 
             // Bottom-left Summary Card with 176dp right clearance so it NEVER overlaps the Bottom-Right AI Dock
             val summaryTip = result.angleTip.trim().ifBlank { result.activeAngle.tip.trim() }
