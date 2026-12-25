@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ZoomBox Camera</string>
+    <string name="app_name">TerasFrame</string>
     <string name="camerax_attribution_label">Kamera çekimi ve işleme</string>
 
     <string name="color_balance_title">Renk Dengesi</string>
@@ -38,7 +38,7 @@
     <string name="splash_feature_offline">Tamamen çevrimdışı</string>
     <string name="enable_camera">KAMERAYI ETKİNLEŞTİR</string>
     <string name="splash_open_settings">AYARLARI AÇ</string>
-    <string name="splash_footer">Zoom Cam · %1$s</string>
+    <string name="splash_footer">TerasFrame · %1$s</string>
 
     <string name="film_style">Film Stili</string>
     <string name="film_style_count">%1$d stil — uygulamak için dokunun</string>
@@ -130,7 +130,7 @@
     <string name="photo_frame_label">Fotoğraf Çerçevesi</string>
     <string name="photo_frame_subtitle">Galeride ve kaydedilen fotoğraflara film kartı çerçevesi ekleyin</string>
     <string name="about_section">HAKKINDA</string>
-    <string name="app_version_label">ZoomBox Camera sürümü</string>
+    <string name="app_version_label">TerasFrame sürümü</string>
     <string name="reset_settings_label">Varsayılanlara sıfırla</string>
     <string name="reset_settings_subtitle">Çekim ve vizör fabrika ayarlarını geri yükleyin</string>
     <string name="reset_settings_action">Sıfırla</string>
@@ -147,7 +147,7 @@
     <string name="settings_licenses_subtitle">GPL-3.0 uygulama · Apache-2.0 kitaplıkları</string>
 
     <string name="privacy_h_about">Bu uygulama hakkında</string>
-    <string name="privacy_p_about">ZoomBox Camera çevrimdışı bir kamera uygulamasıdır. İnternet izni bildirmez, bu yüzden Android tüm ağ erişimini engeller: uygulama hiçbir veri iletemez. Reklam, analiz, izleyici ve kilitlenme raporu yok.</string>
+    <string name="privacy_p_about">TerasFrame çevrimdışı bir kamera uygulamasıdır. İnternet izni bildirmez, bu yüzden Android tüm ağ erişimini engeller: uygulama hiçbir veri iletemez. Reklam, analiz, izleyici ve kilitlenme raporu yok.</string>
     <string name="privacy_h_photos">Fotoğraflar ve kamera</string>
     <string name="privacy_p_photos">Fotoğraflar yalnızca cihazınızda çekilir, işlenir ve saklanır (Pictures/ZoomBoxCamera/ ve uygulamanın özel deposu). Uygulama fotoğraflara konum veya GPS koordinatı yazmaz. Bir fotoğraf cihazınızdan yalnızca siz paylaşırsanız çıkar.</string>
     <string name="privacy_h_permissions">İzinler</string>
@@ -162,7 +162,7 @@
     <string name="privacy_p_rights">AB Genel Veri Koruma Tüzüğü (GDPR) kapsamında erişim, düzeltme, silme, işlemeyi kısıtlama, veri taşınabilirliği ve itiraz haklarına, ayrıca denetim makamına şikayet hakkına sahipsiniz. Geliştirici sizinle ilgili kişisel veri tutmadığından, geliştirici tarafında bu hakların uygulanacağı bir veri yoktur.</string>
 
     <string name="licenses_h_app">Bu uygulama</string>
-    <string name="licenses_p_app">ZoomBox Camera — Copyright © 2026 Indukto.\n\nGNU General Public License v3.0 (GPL-3.0) ile lisanslıdır. Kaynak kodu: https://github.com/Indukto/zoom-box.\n\nBu program HİÇBİR GARANTİ VERİLMEDEN sunulur. Özgür yazılımdır; belirli koşullar altında yeniden dağıtabilirsiniz; lisans metnine bakın.</string>
+    <string name="licenses_p_app">TerasFrame — Copyright © 2026 Indukto.\n\nGNU General Public License v3.0 (GPL-3.0) ile lisanslıdır. Kaynak kodu: https://github.com/Indukto/zoom-box.\n\nBu program HİÇBİR GARANTİ VERİLMEDEN sunulur. Özgür yazılımdır; belirli koşullar altında yeniden dağıtabilirsiniz; lisans metnine bakın.</string>
     <string name="licenses_h_libs">Açık kaynak kitaplıkları</string>
     <string name="licenses_p_libs">Android/Jetpack ekosisteminin Apache License 2.0 bileşenleri üzerine kuruludur: Jetpack Compose, Material 3, CameraX, Lifecycle, DataStore, Core — ayrıca Coil, Accompanist Permissions, Haze ve kotlinx.coroutines (Android çerçevesinin org.json ile JSON ayrıştırma). Film LUT’ları: MIT, uygulamadaki LUT bildirimine bakın.</string>
     <string name="licenses_h_texts">Lisans metinleri</string>

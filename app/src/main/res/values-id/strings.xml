@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">ZoomBox Camera</string>
+    <string name="app_name">TerasFrame</string>
     <string name="camerax_attribution_label">Pengambilan &amp; Pemrosesan Kamera</string>
 
     <!-- Viewfinder overlays -->
@@ -40,7 +40,7 @@
     <string name="splash_feature_offline">Panduan AI pintar</string>
     <string name="enable_camera">AKTIFKAN KAMERA</string>
     <string name="splash_open_settings">BUKA PENGATURAN</string>
-    <string name="splash_footer">Zoom Cam · %1$s</string>
+    <string name="splash_footer">TerasFrame · %1$s</string>
 
     <!-- Film style picker -->
     <string name="film_style">Gaya Film</string>
@@ -138,11 +138,11 @@
     <string name="photo_frame_label">Bingkai Foto</string>
     <string name="photo_frame_subtitle">Tambahkan bingkai kartu film di galeri dan pada foto yang disimpan</string>
     <string name="about_section">TENTANG</string>
-    <string name="app_version_label">Versi ZoomBox Camera</string>
+    <string name="app_version_label">Versi TerasFrame</string>
     <string name="reset_settings_label">Reset ke bawaan</string>
     <string name="reset_settings_subtitle">Kembalikan pengaturan kamera &amp; jendela bidik awal</string>
     <string name="reset_settings_action">Reset</string>
-    <string name="zoom_camera_footer">Zoom • Camera</string>
+    <string name="zoom_camera_footer">TerasFrame</string>
 
     <!-- Legal & compliance -->
     <string name="legal_section">HUKUM</string>
@@ -156,7 +156,7 @@
     <string name="settings_licenses_subtitle">Aplikasi GPL-3.0 · Pustaka Apache-2.0</string>
 
     <string name="privacy_h_about">Tentang aplikasi ini</string>
-    <string name="privacy_p_about">ZoomBox Camera menyimpan semua foto langsung di perangkatmu tanpa iklan, pelacak, atau analitik. Akses internet hanya digunakan saat kamu menekan tombol AI Framing atau Siluet Hologram.</string>
+    <string name="privacy_p_about">TerasFrame menyimpan semua foto langsung di perangkatmu tanpa iklan, pelacak, atau analitik. Akses internet hanya digunakan saat kamu menekan tombol AI Framing atau Siluet Hologram.</string>
     <string name="privacy_h_photos">Foto &amp; kamera</string>
     <string name="privacy_p_photos">Foto diambil, diproses, dan disimpan di perangkatmu (Pictures/ZoomBoxCamera/). Aplikasi tidak menyimpan lokasi GPS pada foto.</string>
     <string name="privacy_h_permissions">Izin</string>
@@ -172,7 +172,7 @@
 
     <!-- Open-source licenses -->
     <string name="licenses_h_app">Aplikasi ini</string>
-    <string name="licenses_p_app">ZoomBox Camera — Copyright © 2026 Indukto.\n\nDilisensikan di bawah GNU General Public License v3.0 (GPL-3.0). Kode sumber: https://github.com/Indukto/zoom-box.</string>
+    <string name="licenses_p_app">TerasFrame — Copyright © 2026 Indukto.\n\nDilisensikan di bawah GNU General Public License v3.0 (GPL-3.0). Kode sumber: https://github.com/Indukto/zoom-box.</string>
     <string name="licenses_h_libs">Pustaka open-source</string>
     <string name="licenses_p_libs">Dibangun dengan Jetpack Compose, Material 3, CameraX, Lifecycle, DataStore, Core, Coil, Accompanist Permissions, Haze, dan kotlinx.coroutines.</string>
     <string name="licenses_h_texts">Teks lisensi</string>

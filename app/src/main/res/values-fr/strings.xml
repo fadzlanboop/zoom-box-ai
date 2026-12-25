@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ZoomBox Camera</string>
+    <string name="app_name">TerasFrame</string>
     <string name="camerax_attribution_label">Capture et traitement photo</string>
 
     <!-- Viewfinder overlays -->
@@ -41,7 +41,7 @@
     <string name="splash_feature_offline">Entièrement hors ligne</string>
     <string name="enable_camera">ACTIVER LA CAMÉRA</string>
     <string name="splash_open_settings">OUVRIR LES RÉGLAGES</string>
-    <string name="splash_footer">Zoom Cam · %1$s</string>
+    <string name="splash_footer">TerasFrame · %1$s</string>
 
     <!-- Film style picker -->
     <string name="film_style">Style de film</string>
@@ -137,7 +137,7 @@
     <string name="photo_frame_label">Cadre photo</string>
     <string name="photo_frame_subtitle">Ajouter le cadre carte-film dans la galerie et aux photos enregistrées</string>
     <string name="about_section">À PROPOS</string>
-    <string name="app_version_label">Version de ZoomBox Camera</string>
+    <string name="app_version_label">Version de TerasFrame</string>
     <string name="reset_settings_label">Réinitialiser</string>
     <string name="reset_settings_subtitle">Restaurer les réglages d’usine de capture et du viseur</string>
     <string name="reset_settings_action">Réinitialiser</string>
@@ -155,7 +155,7 @@
     <string name="settings_licenses_subtitle">App GPL-3.0 · Bibliothèques Apache-2.0</string>
 
     <string name="privacy_h_about">À propos de cette app</string>
-    <string name="privacy_p_about">ZoomBox Camera est une app photo hors ligne. Elle ne déclare aucune permission Internet, donc Android bloque tout accès réseau : l’app ne peut transmettre aucune donnée. Pas de publicités, pas d’analyses, pas de traceurs ni de rapports de plantage.</string>
+    <string name="privacy_p_about">TerasFrame est une app photo hors ligne. Elle ne déclare aucune permission Internet, donc Android bloque tout accès réseau : l’app ne peut transmettre aucune donnée. Pas de publicités, pas d’analyses, pas de traceurs ni de rapports de plantage.</string>
     <string name="privacy_h_photos">Photos et caméra</string>
     <string name="privacy_p_photos">Les photos sont capturées, traitées et stockées uniquement sur votre appareil (dans Pictures/ZoomBoxCamera/ et le stockage privé de l’app). L’app n’inscrit jamais votre position ni vos coordonnées GPS dans les photos. Une photo ne quitte votre appareil que si vous la partagez vous-même.</string>
     <string name="privacy_h_permissions">Autorisations</string>
@@ -170,7 +170,7 @@
     <string name="privacy_p_rights">En vertu du Règlement général sur la protection des données (RGPD) de l’UE, vous disposez des droits d’accès, de rectification, d’effacement, de limitation du traitement, de portabilité des données et d’opposition, ainsi que du droit d’introduire une réclamation auprès d’une autorité de contrôle. Le développeur ne détenant aucune donnée personnelle vous concernant, il n’y a rien sur quoi exercer ces droits côté développeur.</string>
 
     <string name="licenses_h_app">Cette app</string>
-    <string name="licenses_p_app">ZoomBox Camera — Copyright © 2026 Indukto.\n\nLicenciée sous la GNU General Public License v3.0 (GPL-3.0). Code source : https://github.com/Indukto/zoom-box.\n\nCe programme est fourni SANS AUCUNE GARANTIE. C’est un logiciel libre que vous pouvez redistribuer sous certaines conditions ; voir le texte de la licence.</string>
+    <string name="licenses_p_app">TerasFrame — Copyright © 2026 Indukto.\n\nLicenciée sous la GNU General Public License v3.0 (GPL-3.0). Code source : https://github.com/Indukto/zoom-box.\n\nCe programme est fourni SANS AUCUNE GARANTIE. C’est un logiciel libre que vous pouvez redistribuer sous certaines conditions ; voir le texte de la licence.</string>
     <string name="licenses_h_libs">Bibliothèques open source</string>
     <string name="licenses_p_libs">Basée sur des composants Apache License 2.0 de l’écosystème Android/Jetpack : Jetpack Compose, Material 3, CameraX, Lifecycle, DataStore, Core — plus Coil, Accompanist Permissions, Haze et kotlinx.coroutines (analyse JSON via org.json du framework Android). LUTs des looks : MIT, voir la notice LUT fournie avec l’app.</string>
     <string name="licenses_h_texts">Textes des licences</string>

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">ZoomBox Camera</string>
+    <string name="app_name">TerasFrame</string>
     <string name="camerax_attribution_label">Camera Capture and Processing</string>
 
     <!-- Viewfinder overlays -->
@@ -40,7 +40,7 @@
     <string name="splash_feature_offline">Fully offline</string>
     <string name="enable_camera">ENABLE CAMERA</string>
     <string name="splash_open_settings">OPEN SETTINGS</string>
-    <string name="splash_footer">Zoom Cam · %1$s</string>
+    <string name="splash_footer">TerasFrame · %1$s</string>
 
     <!-- Film style picker -->
     <string name="film_style">Film Style</string>
@@ -140,11 +140,11 @@
     <string name="photo_frame_label">Photo Frame</string>
     <string name="photo_frame_subtitle">Add the film-card frame in the gallery and bake it into saved photos</string>
     <string name="about_section">ABOUT</string>
-    <string name="app_version_label">ZoomBox Camera version</string>
+    <string name="app_version_label">TerasFrame version</string>
     <string name="reset_settings_label">Reset to defaults</string>
     <string name="reset_settings_subtitle">Restore factory capture &amp; viewfinder settings</string>
     <string name="reset_settings_action">Reset</string>
-    <string name="zoom_camera_footer">Zoom • Camera</string>
+    <string name="zoom_camera_footer">TerasFrame</string>
 
     <!-- Legal & compliance (GDPR) — surfaced from Settings → About. -->
     <string name="legal_section">LEGAL</string>
@@ -160,7 +160,7 @@
     <!-- Privacy summary (see docs/play-store/PRIVACY_POLICY.md for the full
          store-listing version). -->
     <string name="privacy_h_about">About this app</string>
-    <string name="privacy_p_about">ZoomBox Camera is an offline camera app. It declares no internet permission, so Android blocks all network access: the app cannot transmit data anywhere. There are no ads, no analytics, no trackers and no crash reporting.</string>
+    <string name="privacy_p_about">TerasFrame is an offline camera app. It declares no internet permission, so Android blocks all network access: the app cannot transmit data anywhere. There are no ads, no analytics, no trackers and no crash reporting.</string>
     <string name="privacy_h_photos">Photos &amp; camera</string>
     <string name="privacy_p_photos">Photos are captured, processed and stored only on your device (in Pictures/ZoomBoxCamera/ and the app\'s private storage). The app never writes your location or GPS coordinates into photos. A photo leaves your device only when you share it yourself.</string>
     <string name="privacy_h_permissions">Permissions</string>
@@ -176,7 +176,7 @@
 
     <!-- Open-source licenses -->
     <string name="licenses_h_app">This app</string>
-    <string name="licenses_p_app">ZoomBox Camera — Copyright © 2026 Indukto.\n\nLicensed under the GNU General Public License v3.0 (GPL-3.0). Source code: https://github.com/Indukto/zoom-box.\n\nThis program comes with ABSOLUTELY NO WARRANTY. This is free software, and you are welcome to redistribute it under certain conditions; see the license text.</string>
+    <string name="licenses_p_app">TerasFrame — Copyright © 2026 Indukto.\n\nLicensed under the GNU General Public License v3.0 (GPL-3.0). Source code: https://github.com/Indukto/zoom-box.\n\nThis program comes with ABSOLUTELY NO WARRANTY. This is free software, and you are welcome to redistribute it under certain conditions; see the license text.</string>
     <string name="licenses_h_libs">Open-source libraries</string>
     <string name="licenses_p_libs">Built on Apache License 2.0 components of the Android/Jetpack ecosystem: Jetpack Compose, Material 3, CameraX, Lifecycle, DataStore, Core — plus Coil, Accompanist Permissions, Haze and kotlinx.coroutines (JSON parsing uses the Android framework\'s org.json). Film-look LUTs: MIT, see the LUT notice packaged with the app.</string>
     <string name="licenses_h_texts">License texts</string>

@@ -9,7 +9,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.net.Uri
+import java.io.File
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -347,20 +347,20 @@ fun AiPostCaptureReviewDialog(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(if (savedMessage != null) ReviewGreen else ReviewYellow)
-                    .clickable(enabled = !isSavingFrame && session.afterUri != null) {
-                        val uri = session.afterUri ?: return@clickable
+                    .clickable(enabled = !isSavingFrame && session.afterFile != null) {
+                        val file = session.afterFile ?: return@clickable
                         isSavingFrame = true
                         scope.launch {
                             val ok = savePolaroidExifFrame(
                                 context = context,
-                                sourceUri = uri,
+                                sourceFile = file,
                                 cameraLabel = session.cameraModel,
                                 compositionLabel = compositionLabel,
                                 filterLabel = session.activeLookName
                             )
                             isSavingFrame = false
                             savedMessage = if (ok) {
-                                if (isIndonesian) "Tersimpan di Galeri (Pictures/ZoomBox) ✓" else "Saved to Gallery ✓"
+                                if (isIndonesian) "Tersimpan di Galeri (Pictures/TerasFrame) ✓" else "Saved to Gallery ✓"
                             } else {
                                 if (isIndonesian) "Gagal menyimpan bingkai" else "Failed to save frame"
                             }
@@ -400,9 +400,9 @@ private fun ReviewPhotoImage(
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
-    } else if (session.afterUri != null) {
+    } else if (session.afterFile != null) {
         Image(
-            painter = rememberAsyncImagePainter(model = session.afterUri),
+            painter = rememberAsyncImagePainter(model = session.afterFile),
             contentDescription = "After AI",
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
@@ -471,19 +471,18 @@ private fun DarkMetaColumn(
 
 /**
  * Renders a GudoCam-style crisp white gallery Polaroid EXIF mat around the captured photo
- * and saves it directly into the user's Gallery (Pictures/ZoomBox).
+ * and saves it directly into the user's Gallery (Pictures/TerasFrame).
  */
 suspend fun savePolaroidExifFrame(
     context: Context,
-    sourceUri: Uri,
+    sourceFile: File,
     cameraLabel: String,
     compositionLabel: String,
     filterLabel: String
 ): Boolean = withContext(Dispatchers.IO) {
     runCatching {
-        val rawBmp = context.contentResolver.openInputStream(sourceUri)?.use { stream ->
-            BitmapFactory.decodeStream(stream)
-        } ?: return@runCatching false
+        val rawBmp = BitmapFactory.decodeFile(sourceFile.absolutePath)
+            ?: return@runCatching false
 
         // Keep high quality while capping width to 2048px to avoid OOM on budget devices
         val maxW = 2048
@@ -541,7 +540,7 @@ suspend fun savePolaroidExifFrame(
         canvas.drawText("FILTER", (outW - pad).toFloat(), baseY, labelPaint)
         canvas.drawText(filterLabel.take(20), (outW - pad).toFloat(), valY, valPaint)
 
-        val filename = "ZoomBox_EXIF_${System.currentTimeMillis()}.jpg"
+        val filename = "TerasFrame_EXIF_${System.currentTimeMillis()}.jpg"
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, filename)
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")

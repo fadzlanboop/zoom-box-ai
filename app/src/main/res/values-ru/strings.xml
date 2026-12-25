@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ZoomBox Camera</string>
+    <string name="app_name">TerasFrame</string>
     <string name="camerax_attribution_label">Съёмка и обработка камерой</string>
 
     <string name="color_balance_title">Баланс цвета</string>
@@ -38,7 +38,7 @@
     <string name="splash_feature_offline">Полностью офлайн</string>
     <string name="enable_camera">ВКЛЮЧИТЬ КАМЕРУ</string>
     <string name="splash_open_settings">ОТКРЫТЬ НАСТРОЙКИ</string>
-    <string name="splash_footer">Zoom Cam · %1$s</string>
+    <string name="splash_footer">TerasFrame · %1$s</string>
 
     <string name="film_style">Стиль плёнки</string>
     <string name="film_style_count">Стилей: %1$d — нажмите, чтобы применить</string>
@@ -130,7 +130,7 @@
     <string name="photo_frame_label">Рамка фото</string>
     <string name="photo_frame_subtitle">Добавить рамку плёночной карточки в галерее и в сохранённых фото</string>
     <string name="about_section">О ПРИЛОЖЕНИИ</string>
-    <string name="app_version_label">Версия ZoomBox Camera</string>
+    <string name="app_version_label">Версия TerasFrame</string>
     <string name="reset_settings_label">Сбросить настройки</string>
     <string name="reset_settings_subtitle">Восстановить заводские настройки съёмки и видоискателя</string>
     <string name="reset_settings_action">Сбросить</string>
@@ -147,7 +147,7 @@
     <string name="settings_licenses_subtitle">Приложение GPL-3.0 · Библиотеки Apache-2.0</string>
 
     <string name="privacy_h_about">Об этом приложении</string>
-    <string name="privacy_p_about">ZoomBox Camera — офлайн-камера. Она не запрашивает разрешение на интернет, поэтому Android блокирует любой сетевой доступ: приложение не может передавать данные. Без рекламы, аналитики, трекеров и отчётов о сбоях.</string>
+    <string name="privacy_p_about">TerasFrame — офлайн-камера. Она не запрашивает разрешение на интернет, поэтому Android блокирует любой сетевой доступ: приложение не может передавать данные. Без рекламы, аналитики, трекеров и отчётов о сбоях.</string>
     <string name="privacy_h_photos">Фото и камера</string>
     <string name="privacy_p_photos">Фото снимаются, обрабатываются и хранятся только на вашем устройстве (в Pictures/ZoomBoxCamera/ и частном хранилище приложения). Приложение никогда не записывает ваше местоположение или GPS-координаты в фото. Фото покидает устройство, только если вы сами им поделитесь.</string>
     <string name="privacy_h_permissions">Разрешения</string>
@@ -162,7 +162,7 @@
     <string name="privacy_p_rights">Согласно Общему регламенту ЕС о защите данных (GDPR) вы имеете права на доступ, исправление, удаление, ограничение обработки, переносимость данных и возражение, а также право подать жалобу в надзорный орган. Поскольку разработчик не хранит ваших персональных данных, со стороны разработчика нечего осуществлять в рамках этих прав.</string>
 
     <string name="licenses_h_app">Это приложение</string>
-    <string name="licenses_p_app">ZoomBox Camera — Copyright © 2026 Indukto.\n\nЛицензировано под GNU General Public License v3.0 (GPL-3.0). Исходный код: https://github.com/Indukto/zoom-box.\n\nПрограмма поставляется БЕЗ КАКИХ-ЛИБО ГАРАНТИЙ. Это свободное ПО, вы можете распространять его на определённых условиях; см. текст лицензии.</string>
+    <string name="licenses_p_app">TerasFrame — Copyright © 2026 Indukto.\n\nЛицензировано под GNU General Public License v3.0 (GPL-3.0). Исходный код: https://github.com/Indukto/zoom-box.\n\nПрограмма поставляется БЕЗ КАКИХ-ЛИБО ГАРАНТИЙ. Это свободное ПО, вы можете распространять его на определённых условиях; см. текст лицензии.</string>
     <string name="licenses_h_libs">Библиотеки open source</string>
     <string name="licenses_p_libs">Основано на компонентах Apache License 2.0 экосистемы Android/Jetpack: Jetpack Compose, Material 3, CameraX, Lifecycle, DataStore, Core — плюс Coil, Accompanist Permissions, Haze и kotlinx.coroutines (парсинг JSON через org.json фреймворка Android). LUT образов: MIT, см. уведомление LUT в приложении.</string>
     <string name="licenses_h_texts">Тексты лицензий</string>

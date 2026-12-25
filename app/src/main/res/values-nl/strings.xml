@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ZoomBox Camera</string>
+    <string name="app_name">TerasFrame</string>
     <string name="camerax_attribution_label">Cameraopname en -verwerking</string>
 
     <string name="color_balance_title">Kleurbalans</string>
@@ -38,7 +38,7 @@
     <string name="splash_feature_offline">Volledig offline</string>
     <string name="enable_camera">CAMERA INSCHAKELEN</string>
     <string name="splash_open_settings">INSTELLINGEN OPENEN</string>
-    <string name="splash_footer">Zoom Cam · %1$s</string>
+    <string name="splash_footer">TerasFrame · %1$s</string>
 
     <string name="film_style">Filmstijl</string>
     <string name="film_style_count">%1$d stijlen — tik om toe te passen</string>
@@ -130,11 +130,11 @@
     <string name="photo_frame_label">Fotokader</string>
     <string name="photo_frame_subtitle">Voeg het filmkaartkader toe in de galerij en in opgeslagen foto’s</string>
     <string name="about_section">INFO</string>
-    <string name="app_version_label">ZoomBox Camera-versie</string>
+    <string name="app_version_label">TerasFrame-versie</string>
     <string name="reset_settings_label">Terugzetten naar standaard</string>
     <string name="reset_settings_subtitle">Fabrieksinstellingen voor opname en zoeker herstellen</string>
     <string name="reset_settings_action">Opnieuw instellen</string>
-    <string name="zoom_camera_footer">Zoom • Camera</string>
+    <string name="zoom_camera_footer">TerasFrame</string>
 
     <string name="legal_section">JURIDISCH</string>
     <string name="legal_back_desc">Terug naar instellingen</string>
@@ -147,7 +147,7 @@
     <string name="settings_licenses_subtitle">GPL-3.0-app · Apache-2.0-bibliotheken</string>
 
     <string name="privacy_h_about">Over deze app</string>
-    <string name="privacy_p_about">ZoomBox Camera is een offline camera-app. De app declareert geen internettoestemming, dus Android blokkeert alle netwerktoegang: de app kan geen gegevens verzenden. Geen advertenties, geen analyses, geen trackers en geen crashrapporten.</string>
+    <string name="privacy_p_about">TerasFrame is een offline camera-app. De app declareert geen internettoestemming, dus Android blokkeert alle netwerktoegang: de app kan geen gegevens verzenden. Geen advertenties, geen analyses, geen trackers en geen crashrapporten.</string>
     <string name="privacy_h_photos">Foto’s en camera</string>
     <string name="privacy_p_photos">Foto’s worden alleen op je apparaat vastgelegd, verwerkt en opgeslagen (in Pictures/ZoomBoxCamera/ en de privéopslag van de app). De app schrijft nooit je locatie of gps-coördinaten in foto’s. Een foto verlaat je apparaat alleen als je deze zelf deelt.</string>
     <string name="privacy_h_permissions">Machtigingen</string>
@@ -162,7 +162,7 @@
     <string name="privacy_p_rights">Onder de EU-Algemene verordening gegevensbescherming (AVG) heb je rechten op inzage, rectificatie, wissing, beperking van de verwerking, overdraagbaarheid en bezwaar, plus het recht om een klacht in te dienen bij een toezichthoudende autoriteit. Omdat de ontwikkelaar geen persoonsgegevens over je bewaart, valt er aan ontwikkelaarszijde niets uit te oefenen.</string>
 
     <string name="licenses_h_app">Deze app</string>
-    <string name="licenses_p_app">ZoomBox Camera — Copyright © 2026 Indukto.\n\nGelicentieerd onder de GNU General Public License v3.0 (GPL-3.0). Broncode: https://github.com/Indukto/zoom-box.\n\nDit programma wordt geleverd ZONDER ENIGE GARANTIE. Dit is vrije software die je onder bepaalde voorwaarden mag verspreiden; zie de licentietekst.</string>
+    <string name="licenses_p_app">TerasFrame — Copyright © 2026 Indukto.\n\nGelicentieerd onder de GNU General Public License v3.0 (GPL-3.0). Broncode: https://github.com/Indukto/zoom-box.\n\nDit programma wordt geleverd ZONDER ENIGE GARANTIE. Dit is vrije software die je onder bepaalde voorwaarden mag verspreiden; zie de licentietekst.</string>
     <string name="licenses_h_libs">Open-source-bibliotheken</string>
     <string name="licenses_p_libs">Gebouwd op Apache License 2.0-componenten van het Android-/Jetpack-ecosysteem: Jetpack Compose, Material 3, CameraX, Lifecycle, DataStore, Core — plus Coil, Accompanist Permissions, Haze en kotlinx.coroutines (JSON-parsing via org.json van het Android-framework). Filmlook-LUT’s: MIT, zie de LUT-melding in de app.</string>
     <string name="licenses_h_texts">Licentieteksten</string>

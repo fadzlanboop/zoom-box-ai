@@ -1,7 +1,7 @@
 package eu.indukto.zoombox.ai
 
 import android.graphics.Bitmap
-import android.net.Uri
+import java.io.File
 import androidx.compose.ui.geometry.Offset
 
 /**
@@ -171,7 +171,7 @@ data class AiFramingUiState(
  */
 data class AiReviewSession(
     val beforeBitmap: Bitmap?,
-    val afterUri: Uri?,
+    val afterFile: File?,
     val framing: AiFramingResult?,
     val activeLookName: String,
     val cameraModel: String

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ZoomBox Camera</string>
+    <string name="app_name">TerasFrame</string>
     <string name="camerax_attribution_label">Kamera-Aufnahme und -Verarbeitung</string>
 
     <!-- Sucher-Overlays -->
@@ -41,7 +41,7 @@
     <string name="splash_feature_offline">Komplett offline</string>
     <string name="enable_camera">KAMERA AKTIVIEREN</string>
     <string name="splash_open_settings">EINSTELLUNGEN ÖFFNEN</string>
-    <string name="splash_footer">Zoom Cam · %1$s</string>
+    <string name="splash_footer">TerasFrame · %1$s</string>
 
     <!-- Filmstil-Auswahl -->
     <string name="film_style">Filmstil</string>
@@ -137,7 +137,7 @@
     <string name="photo_frame_label">Fotorahmen</string>
     <string name="photo_frame_subtitle">Filmkarten-Rahmen in der Galerie und in gespeicherten Fotos</string>
     <string name="about_section">INFO</string>
-    <string name="app_version_label">ZoomBox Camera Version</string>
+    <string name="app_version_label">TerasFrame Version</string>
     <string name="reset_settings_label">Auf Standard zurücksetzen</string>
     <string name="reset_settings_subtitle">Werkseinstellungen für Aufnahme &amp; Sucher wiederherstellen</string>
     <string name="reset_settings_action">Zurücksetzen</string>
@@ -157,7 +157,7 @@
     <!-- Datenschutzzusammenfassung (Vollversion für die Play-Store-Seite:
          docs/play-store/PRIVACY_POLICY.md) -->
     <string name="privacy_h_about">Über diese App</string>
-    <string name="privacy_p_about">ZoomBox Camera ist eine Offline-Kamera-App. Sie deklariert keine Internet-Berechtigung – Android blockiert damit jeglichen Netzwerkzugriff: Die App kann keine Daten übertragen. Es gibt keine Werbung, keine Analyse-Tools, keine Tracker und keine Absturzberichte.</string>
+    <string name="privacy_p_about">TerasFrame ist eine Offline-Kamera-App. Sie deklariert keine Internet-Berechtigung – Android blockiert damit jeglichen Netzwerkzugriff: Die App kann keine Daten übertragen. Es gibt keine Werbung, keine Analyse-Tools, keine Tracker und keine Absturzberichte.</string>
     <string name="privacy_h_photos">Fotos &amp; Kamera</string>
     <string name="privacy_p_photos">Fotos werden ausschließlich auf Ihrem Gerät aufgenommen, verarbeitet und gespeichert (unter Pictures/ZoomBoxCamera/ sowie im privaten App-Speicher). Die App schreibt niemals Standort- oder GPS-Daten in Fotos. Ein Foto verlässt Ihr Gerät nur, wenn Sie es selbst teilen.</string>
     <string name="privacy_h_permissions">Berechtigungen</string>
@@ -173,7 +173,7 @@
 
     <!-- Open-Source-Lizenzen -->
     <string name="licenses_h_app">Diese App</string>
-    <string name="licenses_p_app">ZoomBox Camera – Copyright © 2026 Indukto.\n\nLizenziert unter der GNU General Public License v3.0 (GPL-3.0). Quellcode: https://github.com/Indukto/zoom-box.\n\nDieses Programm wird OHNE JEDE GEWÄHRLEISTUNG bereitgestellt. Dies ist freie Software; Sie dürfen sie unter bestimmten Bedingungen weiterverbreiten – siehe Lizenztext.</string>
+    <string name="licenses_p_app">TerasFrame – Copyright © 2026 Indukto.\n\nLizenziert unter der GNU General Public License v3.0 (GPL-3.0). Quellcode: https://github.com/Indukto/zoom-box.\n\nDieses Programm wird OHNE JEDE GEWÄHRLEISTUNG bereitgestellt. Dies ist freie Software; Sie dürfen sie unter bestimmten Bedingungen weiterverbreiten – siehe Lizenztext.</string>
     <string name="licenses_h_libs">Open-Source-Bibliotheken</string>
     <string name="licenses_p_libs">Basiert auf Apache-License-2.0-Komponenten des Android-/Jetpack-Ökosystems: Jetpack Compose, Material 3, CameraX, Lifecycle, DataStore, Core – außerdem Coil, Accompanist Permissions, Haze und kotlinx.coroutines (JSON-Verarbeitung über org.json des Android-Frameworks). Film-Look-LUTs: MIT, siehe LUT-Hinweis in der App.</string>
     <string name="licenses_h_texts">Lizenztexte</string>

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ZoomBox Camera</string>
+    <string name="app_name">TerasFrame</string>
     <string name="camerax_attribution_label">相机拍摄与处理</string>
 
     <string name="color_balance_title">色彩平衡</string>
@@ -38,7 +38,7 @@
     <string name="splash_feature_offline">完全离线</string>
     <string name="enable_camera">启用相机</string>
     <string name="splash_open_settings">打开设置</string>
-    <string name="splash_footer">Zoom Cam · %1$s</string>
+    <string name="splash_footer">TerasFrame · %1$s</string>
 
     <string name="film_style">胶片风格</string>
     <string name="film_style_count">共 %1$d 种风格 — 点击应用</string>
@@ -130,7 +130,7 @@
     <string name="photo_frame_label">照片边框</string>
     <string name="photo_frame_subtitle">在相册和保存的照片中添加胶片卡边框</string>
     <string name="about_section">关于</string>
-    <string name="app_version_label">ZoomBox Camera 版本</string>
+    <string name="app_version_label">TerasFrame 版本</string>
     <string name="reset_settings_label">恢复默认</string>
     <string name="reset_settings_subtitle">恢复拍摄和取景器的出厂设置</string>
     <string name="reset_settings_action">重置</string>
@@ -147,7 +147,7 @@
     <string name="settings_licenses_subtitle">GPL-3.0 应用 · Apache-2.0 库</string>
 
     <string name="privacy_h_about">关于此应用</string>
-    <string name="privacy_p_about">ZoomBox Camera 是离线相机应用。它不声明互联网权限，因此 Android 会阻止所有网络访问：应用无法传输任何数据。无广告、无统计、无跟踪、无崩溃上报。</string>
+    <string name="privacy_p_about">TerasFrame 是离线相机应用。它不声明互联网权限，因此 Android 会阻止所有网络访问：应用无法传输任何数据。无广告、无统计、无跟踪、无崩溃上报。</string>
     <string name="privacy_h_photos">照片与相机</string>
     <string name="privacy_p_photos">照片仅在您的设备上拍摄、处理和存储（位于 Pictures/ZoomBoxCamera/ 及应用私有存储）。应用从不在照片中写入位置或 GPS 坐标。只有您主动分享时，照片才会离开设备。</string>
     <string name="privacy_h_permissions">权限</string>
@@ -162,7 +162,7 @@
     <string name="privacy_p_rights">根据欧盟《通用数据保护条例》(GDPR)，您享有访问、更正、删除、限制处理、数据可携、反对等权利，以及向监管机构投诉的权利。由于开发者未保存您的个人数据，开发者侧没有任何可执行这些权利的对象。</string>
 
     <string name="licenses_h_app">此应用</string>
-    <string name="licenses_p_app">ZoomBox Camera — 版权 © 2026 Indukto。\n\n基于 GNU General Public License v3.0 (GPL-3.0) 许可。源代码：https://github.com/Indukto/zoom-box。\n\n本程序不提供任何保证。这是自由软件，您可在特定条件下重新分发；见许可文本。</string>
+    <string name="licenses_p_app">TerasFrame — 版权 © 2026 Indukto。\n\n基于 GNU General Public License v3.0 (GPL-3.0) 许可。源代码：https://github.com/Indukto/zoom-box。\n\n本程序不提供任何保证。这是自由软件，您可在特定条件下重新分发；见许可文本。</string>
     <string name="licenses_h_libs">开源库</string>
     <string name="licenses_p_libs">基于 Android/Jetpack 生态的 Apache License 2.0 组件：Jetpack Compose、Material 3、CameraX、Lifecycle、DataStore、Core — 以及 Coil、Accompanist Permissions、Haze 和 kotlinx.coroutines（通过 Android 框架的 org.json 解析 JSON）。胶片 LUT：MIT，见应用内 LUT 说明。</string>
     <string name="licenses_h_texts">许可文本</string>

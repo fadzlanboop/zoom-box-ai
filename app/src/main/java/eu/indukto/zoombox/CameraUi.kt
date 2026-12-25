@@ -3193,12 +3193,12 @@ fun CameraActiveScreen(
         if (aiFramingState.showReviewDialog && capturedPhotos.isNotEmpty()) {
             val deviceLabel = remember {
                 val m = android.os.Build.MODEL.orEmpty().trim()
-                if (m.isNotBlank()) m else "Zoom Box AI"
+                if (m.isNotBlank()) m else "TerasFrame"
             }
             AiPostCaptureReviewDialog(
                 session = AiReviewSession(
                     beforeBitmap = beforeScanBitmap,
-                    afterUri = capturedPhotos.firstOrNull(),
+                    afterFile = capturedPhotos.firstOrNull(),
                     framing = aiFramingState.result,
                     activeLookName = lookDisplayName(viewModel, activeLookId),
                     cameraModel = deviceLabel
