@@ -89,11 +89,13 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
 
                     if (isRotVec && event.values.size >= 3) {
                         SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-                        // Remap for portrait upright camera holding (X = right, Z = out of back camera)
+                        // Remap for portrait upright camera holding:
+                        // +X = right edge of phone, -Z = out the BACK camera lens!
+                        // (Using +Z previously made neutral roll/yaw = ±180°, causing wild flips & inverted motion.)
                         SensorManager.remapCoordinateSystem(
                             rotationMatrix,
                             SensorManager.AXIS_X,
-                            SensorManager.AXIS_Z,
+                            SensorManager.AXIS_MINUS_Z,
                             remappedMatrix
                         )
                         SensorManager.getOrientation(remappedMatrix, orientation)
@@ -133,9 +135,9 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                     }
 
                     val nowNs = event.timestamp
-                    val movedEnough = abs(smoothYaw - lastYaw) >= 0.4f ||
-                        abs(smoothPitch - lastPitch) >= 0.4f ||
-                        abs(smoothRoll - lastRoll) >= 0.35f
+                    val movedEnough = abs(smoothYaw - lastYaw) >= 0.55f ||
+                        abs(smoothPitch - lastPitch) >= 0.55f ||
+                        abs(smoothRoll - lastRoll) >= 0.65f
                     if (lastEmitNs == 0L || (nowNs - lastEmitNs >= 32_000_000L && movedEnough)) {
                         lastEmitNs = nowNs
                         lastYaw = smoothYaw

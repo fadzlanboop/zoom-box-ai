@@ -460,6 +460,7 @@ private fun BoxScope.ZoomBoxOverlay(
     gridAlpha: Float,
     parentWidth: Dp,
     parentHeight: Dp,
+    showFocalLabel: Boolean = true,
     controlAngle: Float = 0f,
     onAnimatedFraction: (Float) -> Unit
 ) {
@@ -588,7 +589,7 @@ private fun BoxScope.ZoomBoxOverlay(
         )
         val labelX = labelAnchor.x
         val labelY = labelAnchor.y.coerceAtLeast(vfTop + 26.dp)
-        Text(
+        if (showFocalLabel) Text(
             text = stringResource(R.string.focal_length_mm, effectiveFocalLength),
             color = Color.White,
             fontSize = 14.sp,
@@ -2874,6 +2875,7 @@ fun CameraActiveScreen(
             vfWidth = vfWidth,
             vfHeight = vfHeight,
             aspectRatio = aspectRatio,
+            showFocalLabel = aiFramingState.stage == AiFlowStage.IDLE && aiFramingState.successToast == null,
             gridAlpha = gridAlpha,
             parentWidth = totalWidth,
             parentHeight = totalHeight,
@@ -2994,7 +2996,7 @@ fun CameraActiveScreen(
                     runCatching { viewModel.setExposure(cur.suggestedEv.coerceIn(-2.0f, 2.0f)) }
                 }
                 val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
-                val mm = (23f * cur.suggestedZoom).toInt().coerceAtLeast(23)
+                val mm = kotlin.math.round(23f * cur.suggestedZoom).toInt().coerceAtLeast(23)
                 val evSuffix = if (kotlin.math.abs(cur.suggestedEv) >= 0.2f) {
                     val sign = if (cur.suggestedEv > 0f) "+" else ""
                     " • ${sign}${String.format(java.util.Locale.US, "%.1f", cur.suggestedEv)} EV"

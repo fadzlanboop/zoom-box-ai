@@ -164,14 +164,14 @@ fun AiViewfinderControls(
                 .height(34.dp)
                 .adaptiveAiPill(active = isActive, cornerRadius = 17.dp)
                 .clickable(enabled = !aiState.isLoading, onClick = onAnalyzeClick)
-                .padding(horizontal = 10.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (aiState.isLoading) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.8.dp,
                     color = AccentYellow
                 )
             } else {
@@ -190,7 +190,9 @@ fun AiViewfinderControls(
                 },
                 color = if (isActive) AccentYellow else Color.White,
                 fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
             )
         }
 
@@ -422,28 +424,31 @@ fun AiViewfinderOverlay(
     var alignNormY = 0f
     var alignDist = 1f
     if (aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null) {
-        val tX = result.activeAngle.targetX.coerceIn(0.25f, 0.75f)
-        val tY = result.activeAngle.targetY.coerceIn(0.25f, 0.75f)
-        val targetOffsetX = (result.box.centerX - tX) * 1.45f
-        val targetOffsetY = (result.box.centerY - tY) * 1.45f
+        // Anchor target dead center (0.5, 0.5) so yellow/green box is ALWAYS perfectly centered.
+        val targetOffsetX = (result.box.centerX - 0.5f) * 1.25f
+        val targetOffsetY = (result.box.centerY - 0.5f) * 1.25f
 
         var dyaw = levelState.yawDegrees - result.anchorYaw
         while (dyaw > 180f) dyaw -= 360f
         while (dyaw < -180f) dyaw += 360f
-        val dpitch = levelState.pitchDegrees - result.anchorPitch
+        val dpitch = (levelState.pitchDegrees - result.anchorPitch).coerceIn(-45f, 45f)
 
-        // Moving phone right (positive dyaw) brings a right-side subject toward target point
-        alignNormX = (targetOffsetX - dyaw / 28f).coerceIn(-0.90f, 0.90f)
-        alignNormY = (targetOffsetY - dpitch / 28f).coerceIn(-0.90f, 0.90f)
+        // Mathematically verified with SensorManager.remapCoordinateSystem(AXIS_X, AXIS_MINUS_Z):
+        // Turn phone LEFT  -> dyaw < 0  -> -dyaw/36 > 0 (LEFT white box slides RIGHT into center!)
+        // Turn phone RIGHT -> dyaw > 0  -> -dyaw/36 < 0 (RIGHT white box slides LEFT into center!)
+        // Tilt camera UP   -> dpitch < 0 -> -dpitch/36 > 0 (UPPER white box slides DOWN into center!)
+        // Tilt camera DOWN -> dpitch > 0 -> -dpitch/36 < 0 (LOWER white box slides UP into center!)
+        alignNormX = (targetOffsetX - dyaw / 36f).coerceIn(-0.78f, 0.78f)
+        alignNormY = (targetOffsetY - dpitch / 36f).coerceIn(-0.78f, 0.78f)
         alignDist = hypot(alignNormX, alignNormY)
     }
 
-    // Hold steady inside the target square for 220ms -> trigger "TING!" lock-on + Auto-Zoom
-    val isInsideTarget = aiState.stage == AiFlowStage.ALIGN_CAMERA && alignDist <= 0.20f
+    // Hold steady inside the target square for 420ms -> trigger "TING!" lock-on + Auto-Zoom
+    val isInsideTarget = aiState.stage == AiFlowStage.ALIGN_CAMERA && alignDist <= 0.16f
     var hasLockedThisStage by remember(aiState.stage, result) { mutableStateOf(false) }
     LaunchedEffect(isInsideTarget, hasLockedThisStage) {
         if (isInsideTarget && !hasLockedThisStage) {
-            delay(220)
+            delay(420)
             hasLockedThisStage = true
             onAlignedLock()
         }
@@ -549,9 +554,7 @@ fun AiViewfinderOverlay(
                 if (!levelState.hasSensor) {
                     stringResource(R.string.ai_stage_align_no_sensor)
                 } else {
-                    val ruleName = result?.rule?.let { if (isIndonesian) it.labelId else it.labelEn }.orEmpty()
-                    val base = stringResource(R.string.ai_stage_align_camera)
-                    if (ruleName.isNotEmpty()) "$base ($ruleName)" else base
+                    if (isIndonesian) "Satukan kotak putih ke kuning" else "Align white box into yellow"
                 }
             }
             AiFlowStage.LOCKED -> {
@@ -666,10 +669,9 @@ fun AiViewfinderOverlay(
                 label = "align_y"
             )
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val targetXFrac = result.activeAngle.targetX.coerceIn(0.25f, 0.75f)
-                val targetYFrac = result.activeAngle.targetY.coerceIn(0.25f, 0.75f)
-                val tx = size.width * targetXFrac
-                val ty = size.height * targetYFrac
+                // Dead-center yellow/green target box (matches user requirement exactly)
+                val tx = size.width * 0.5f
+                val ty = size.height * 0.5f
                 val maxTravelX = size.width * 0.24f
                 val maxTravelY = size.height * 0.20f
 

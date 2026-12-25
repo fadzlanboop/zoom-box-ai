@@ -56,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -662,6 +663,8 @@ fun CameraPreviewView(
                     forceStockFallback = true
                     boundRouteFiltered = false
                     routeCover = null
+                    lutPreviewView.disarmFirstFrame()
+                    previewManager.switchSurfaceProvider(normalPreviewView.surfaceProvider)
                     resumeRebindTick++
                 }
             }
@@ -917,19 +920,22 @@ fun CameraPreviewView(
             }
             }
     ) {
+        // Keep stock PreviewView permanently mounted underneath so its SurfaceTexture
+        // is NEVER destroyed or abandoned during tutorial swipes or filter switches.
+        AndroidView(
+            factory = { normalPreviewView },
+            modifier = Modifier.fillMaxSize()
+        )
+        // Mount GL LUT view on top once warm, and keep it invisible (alpha=0) until
+        // it genuinely presents a live frame (onFirstFrame) — eliminating blackscreens.
         if (glMounted) {
             AndroidView(
                 factory = { lutPreviewView },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-        // The stock CameraX surface is only mounted while it carries the
-        // session (cold-start fallback); once GL owns the route it would just
-        // be an idle extra TextureView.
-        if (boundRouteFiltered != true) {
-            AndroidView(
-                factory = { normalPreviewView },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = if (boundRouteFiltered == true && glFirstFrameArrived && !forceStockFallback) 1f else 0f
+                    }
             )
         }
         routeCover?.let { frame ->
