@@ -650,22 +650,26 @@ fun CameraPreviewView(
             lutPreviewView.armFirstFrame()
         }
     }
-    LaunchedEffect(boundRouteFiltered, glFirstFrameArrived, glRebindAttempted, forceStockFallback, activeLut, isFrontCamera) {
-        if (boundRouteFiltered == true && !glFirstFrameArrived && !forceStockFallback) {
-            delay(if (!glRebindAttempted) 600L else 700L)
-            if (boundRouteFiltered == true && !glFirstFrameArrived) {
+    LaunchedEffect(boundRouteFiltered, glRebindAttempted, forceStockFallback, activeLut, isFrontCamera) {
+        if (boundRouteFiltered == true && !forceStockFallback) {
+            delay(if (!glRebindAttempted) 900L else 1000L)
+            val frameIsBlack = !glFirstFrameArrived || isPreviewBitmapBlack(runCatching { lutPreviewView.bitmap }.getOrNull())
+            if (boundRouteFiltered == true && frameIsBlack) {
                 if (!glRebindAttempted) {
                     glRebindAttempted = true
+                    glFirstFrameArrived = false
                     lutPreviewView.armFirstFrame()
                     resumeRebindTick++
                 } else {
-                    Log.w("CameraPreviewView", "GL LUT preview yielded 0 frames; falling back to stock PreviewView")
+                    Log.w("CameraPreviewView", "GL LUT preview black/0-frame; cleanly falling back to stock PreviewView")
                     forceStockFallback = true
                     boundRouteFiltered = false
                     routeCover = null
                     lutPreviewView.disarmFirstFrame()
-                    previewManager.switchSurfaceProvider(normalPreviewView.surfaceProvider)
-                    resumeRebindTick++
+                    val switched = previewManager.switchSurfaceProvider(normalPreviewView.surfaceProvider)
+                    if (!switched) {
+                        resumeRebindTick++
+                    }
                 }
             }
         }
@@ -934,7 +938,7 @@ fun CameraPreviewView(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        alpha = if (boundRouteFiltered == true && glFirstFrameArrived && !forceStockFallback) 1f else 0f
+                        alpha = if (boundRouteFiltered == true && !forceStockFallback) 1f else 0.01f
                     }
             )
         }
@@ -958,6 +962,25 @@ private const val GL_MOUNT_DELAY_MS = 700L
 
 /** Upper bound for holding the outgoing route's frame over a covered swap. */
 private const val GL_COVER_TIMEOUT_MS = 1_200L
+
+private fun isPreviewBitmapBlack(bmp: Bitmap?): Boolean {
+    if (bmp == null || bmp.width <= 0 || bmp.height <= 0) return true
+    val stepX = (bmp.width / 8).coerceAtLeast(1)
+    val stepY = (bmp.height / 8).coerceAtLeast(1)
+    var maxChannel = 0
+    for (y in stepY / 2 until bmp.height step stepY) {
+        for (x in stepX / 2 until bmp.width step stepX) {
+            val px = bmp.getPixel(x, y)
+            val r = (px shr 16) and 0xFF
+            val g = (px shr 8) and 0xFF
+            val b = px and 0xFF
+            val m = maxOf(r, maxOf(g, b))
+            if (m > maxChannel) maxChannel = m
+            if (maxChannel >= 8) return false
+        }
+    }
+    return maxChannel < 8
+}
 
 private fun tickIndexOf(zoom: Float): Int {
     if (zoom <= 0f) return 0

@@ -70,12 +70,16 @@ object VisionAdvisorClient {
             if (lighting?.hasNaturalFrameGap == true) add("NATURAL_FRAME_GAP")
         }.joinToString(",").ifBlank { "BALANCED" }
         val taste = if (learnedStyleHint.isNotBlank()) " $learnedStyleHint" else ""
-        return "Master editorial photographer AI director (zoom ${zStr}x, base 23mm, light=$lightTags).$taste " +
-            "Users often shoot chaotic/messy/half-cropped frames. PRIORITIZE the object currently near the CENTER of the frame (the user is actively aiming at it, even if small). Identify ONLY that 1 main subject (never generic 'Objek'), spot clutter/wires/cut-off edges, and give 1 concrete physical move (geser kiri/kanan, mundur/maju, rendahkan/naikkan HP) to rescue the shot using pro rules (Rule of Thirds, Golden Ratio, Golden Hour 2/3 sky, Natural Frame, Leading Lines, Eye-Line, Triangle, Diagonal, Negative Space, Silhouette Backlight, Flat-Lay 90°, Low-Angle Hero, Center Dominant). " +
-            "Choose the BEST dynamic focal length for THIS photo (DO NOT default to 1.5x! 1.0=23mm wide/sky/room, 1.2-1.3=28-30mm scenic, 1.5-1.7=35-39mm thirds, 2.0-2.4=46-55mm frame/hero/clean-clutter, 2.7-3.2=62-74mm detail). " +
+        return "Master editorial & National Geographic photographer AI director (zoom ${zStr}x, base 23mm, light=$lightTags).$taste " +
+            "STEP 1 (DETECT): Identify ONLY the 1 main subject the user is currently aiming at near the center/Zoom Box (never generic 'Objek'). " +
+            "STEP 2 (FINAL EDITORIAL PLACEMENT — DO NOT ALWAYS CENTER!): Follow world-class internet photography composition standards for targetX/targetY (where the subject SHOULD sit in the final shot): " +
+            "For person + scenery / environmental portrait / landscape / travel / minimalist shots, place the subject OFF-CENTER on left third (targetX=0.33) or right third (targetX=0.67) and lower (targetY=0.58-0.66) so the scenery/sky/view dominates 2/3 of the frame (open side = 2/3 breathing room & look-space, wide 1.0-1.4x)! " +
+            "For Rule of Thirds or Golden Ratio, use power points (0.33/0.67 or 0.38/0.62, Y=0.36-0.64). " +
+            "Use center (0.5, 0.45-0.5) ONLY when strict symmetry, natural frame-in-frame, flat-lay 90°, or tight hero detail truly demands center! " +
+            "Pick the BEST dynamic focal length (1.0=23mm wide/scenic-dominant, 1.2-1.3=28-30mm environmental, 1.5-1.7=35-39mm thirds, 2.0-2.4=46-55mm portrait/frame/clean-clutter, 2.7-3.2=62-74mm detail) and give 1 concrete move (geser kiri/kanan agar pemandangan dominan, mundur/maju, rendahkan HP). " +
             "Reply ONLY minified JSON (no markdown) in $lang: " +
-            """{"lightingNote":"1 short exposure/golden-hour tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[top,left,bottom,right],"angleTip":"1 concrete camera move to improve shot","zoomReason":"why this mm fits","angles":[{"label":"<Style> <mm>mm","zoom":2.2,"rule":"NATURAL_FRAME|RULE_OF_THIRDS|SYMMETRY_LEADING|GOLDEN_RATIO|PORTRAIT_EYE_LINE|HORIZON_LOW_SKY|TRIANGLE_PYRAMID|DIAGONAL_DYNAMIC|NEGATIVE_SPACE|SILHOUETTE_BACKLIGHT|FLAT_LAY_OVERHEAD|LOW_ANGLE_HERO|CENTER_DOMINANT","targetX":0.5,"targetY":0.45,"box":[top,left,bottom,right],"composition":"<Rule Name>","tip":"short move tip"},{"label":"<Alt> <mm>mm","zoom":1.0,"rule":"...","targetX":0.5,"targetY":0.5,"box":[top,left,bottom,right],"composition":"<Rule Name>","tip":"short tip"}]}]} """ +
-            "Coords 0.0..1.0. Zoom 1.0..3.5. Primary angle[0].zoom must fit THIS exact scene."
+            """{"lightingNote":"1 short exposure/golden-hour tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[top,left,bottom,right],"angleTip":"1 concrete camera move to improve shot","zoomReason":"why this mm fits","angles":[{"label":"<Style> <mm>mm","zoom":1.3,"rule":"NEGATIVE_SPACE|RULE_OF_THIRDS|GOLDEN_RATIO|HORIZON_LOW_SKY|NATURAL_FRAME|SYMMETRY_LEADING|PORTRAIT_EYE_LINE|TRIANGLE_PYRAMID|DIAGONAL_DYNAMIC|SILHOUETTE_BACKLIGHT|FLAT_LAY_OVERHEAD|LOW_ANGLE_HERO|CENTER_DOMINANT","targetX":0.33,"targetY":0.62,"box":[top,left,bottom,right],"composition":"<Rule Name>","tip":"short move tip"},{"label":"<Alt> <mm>mm","zoom":2.1,"rule":"RULE_OF_THIRDS","targetX":0.67,"targetY":0.38,"box":[top,left,bottom,right],"composition":"<Rule Name>","tip":"short tip"}]}]} """ +
+            "Coords 0.0..1.0. Zoom 1.0..3.5. Primary angle[0] must use true off-center targetX/targetY whenever scenery/thirds/negative space looks better than center."
     }
 
     suspend fun analyzeFrame(
@@ -735,42 +739,47 @@ object VisionAdvisorClient {
         val maxSafeZoom = if (lighting.isLowLight) 2.0f else 2.8f
 
         val angles: List<AiAngleOption> = when {
-            // Person surrounded by scenic view -> Center-in-View (28mm) so scenery wraps top/left/right/bottom!
-            isPersonInScenic -> listOf(
-                AiAngleOption(
-                    label = if (isIndonesian) "Tengah 28mm" else "Center 28mm",
-                    box = wideBox,
-                    zoom = 1.2f,
-                    composition = if (isIndonesian) CompositionRule.COMBINED_THIRDS_HORIZON.labelId else CompositionRule.COMBINED_THIRDS_HORIZON.labelEn,
-                    tip = if (isIndonesian) "Taruh orang di tengah-bawah agar pemandangan megah mengelilingi sisi atas, kiri, kanan & bawah."
-                          else "Center the person slightly lower so the scenic landscape wraps cleanly around all sides.",
-                    rule = CompositionRule.COMBINED_THIRDS_HORIZON,
-                    targetX = 0.5f,
-                    targetY = 0.54f
-                ),
-                AiAngleOption(
-                    label = "Thirds 35mm",
-                    box = subjectBox,
-                    zoom = 1.5f,
-                    composition = "Rule of Thirds",
-                    tip = if (isIndonesian) "Geser subjek ke garis 1/3 samping jika ingin menonjolkan arah pandang & pemandangan di sisi sebelahnya."
-                          else "Offset person to a side 1/3 line to open up the scenic view beside them.",
-                    rule = CompositionRule.RULE_OF_THIRDS,
-                    targetX = thirdX,
-                    targetY = 0.42f
-                ),
-                AiAngleOption(
-                    label = "Wide 23mm",
-                    box = wideBox,
-                    zoom = 1.0f,
-                    composition = "Wide Scenic",
-                    tip = if (isIndonesian) "23mm penuh untuk skala pemandangan yang paling dramatis."
-                          else "Full 23mm wide for maximum scenic scale.",
-                    rule = CompositionRule.HORIZON_LOW_SKY,
-                    targetX = 0.5f,
-                    targetY = 0.56f
+            // Person + scenic view -> Off-center Environmental Negative Space (28mm) so scenery dominates 2/3 of frame!
+            isPersonInScenic -> {
+                val scenicPersonX = if (lighting.brighterSideLeft) 0.667f else 0.333f
+                val sideWordId = if (scenicPersonX > 0.5f) "kanan-bawah (1/3)" else "kiri-bawah (1/3)"
+                val sideWordEn = if (scenicPersonX > 0.5f) "lower-right third" else "lower-left third"
+                listOf(
+                    AiAngleOption(
+                        label = if (isIndonesian) "Pemandangan 28mm" else "Scenic 28mm",
+                        box = wideBox,
+                        zoom = 1.2f,
+                        composition = if (isIndonesian) CompositionRule.NEGATIVE_SPACE.labelId else CompositionRule.NEGATIVE_SPACE.labelEn,
+                        tip = if (isIndonesian) "Posisikan orang di $sideWordId agar pemandangan & langit mendominasi 2/3 frame secara sinematik."
+                              else "Place the person on the $sideWordEn so the scenery and sky dominate 2/3 of the frame.",
+                        rule = CompositionRule.NEGATIVE_SPACE,
+                        targetX = scenicPersonX,
+                        targetY = 0.62f
+                    ),
+                    AiAngleOption(
+                        label = "Thirds 35mm",
+                        box = subjectBox,
+                        zoom = 1.5f,
+                        composition = "Rule of Thirds",
+                        tip = if (isIndonesian) "Geser subjek ke garis 1/3 samping dengan ruang pandang (look space) menghadap sisi terbuka."
+                              else "Offset person to a side 1/3 line with open look-space toward the view.",
+                        rule = CompositionRule.RULE_OF_THIRDS,
+                        targetX = thirdX,
+                        targetY = 0.44f
+                    ),
+                    AiAngleOption(
+                        label = "Wide 23mm",
+                        box = wideBox,
+                        zoom = 1.0f,
+                        composition = "Wide Scenic",
+                        tip = if (isIndonesian) "23mm penuh dengan subjek di bawah-samping untuk skala pemandangan paling megah."
+                              else "Full 23mm wide with subject off-center low for maximum scenic scale.",
+                        rule = CompositionRule.HORIZON_LOW_SKY,
+                        targetX = scenicPersonX,
+                        targetY = 0.66f
+                    )
                 )
-            )
+            }
 
             // Natural Frame-in-Frame (e.g., Monas / monument / building between trees or pillars)
             hasNaturalFrameCue && (sceneCategory == SceneCategory.COMBINED || sceneCategory == SceneCategory.TREE_ARCH) -> listOf(
@@ -839,9 +848,9 @@ object VisionAdvisorClient {
                     composition = "Environmental",
                     tip = if (isIndonesian) "28mm memasukkan latar ruangan/lokasi untuk potret bercerita."
                           else "28mm includes surrounding environment for storytelling portraits.",
-                    rule = CompositionRule.RULE_OF_THIRDS,
-                    targetX = 0.5f,
-                    targetY = 0.46f
+                    rule = CompositionRule.NEGATIVE_SPACE,
+                    targetX = if (lighting.brighterSideLeft) 0.667f else 0.333f,
+                    targetY = 0.58f
                 )
             )
 
@@ -1275,8 +1284,28 @@ object VisionAdvisorClient {
                 val b = parseBox(obj.optJSONArray("box"), fallbackBox)
                 val comp = obj.optString("composition").trim().ifBlank { "Rule of Thirds" }
                 val rule = parseCompositionRule(obj.optString("rule"), comp)
-                val tX = obj.optDouble("targetX", 0.5).toFloat().coerceIn(0.25f, 0.75f)
-                val tY = obj.optDouble("targetY", 0.45).toFloat().coerceIn(0.25f, 0.75f)
+                var tX = obj.optDouble("targetX", 0.5).toFloat().coerceIn(0.24f, 0.76f)
+                var tY = obj.optDouble("targetY", 0.45).toFloat().coerceIn(0.26f, 0.74f)
+                // Enforce true pro off-center placement when LLM selects an off-center rule but leaves targetX near 0.5
+                val isCenterLazy = abs(tX - 0.5f) < 0.06f
+                if (isCenterLazy) {
+                    val preferRightThird = b.centerX >= 0.5f
+                    when (rule) {
+                        CompositionRule.RULE_OF_THIRDS,
+                        CompositionRule.NEGATIVE_SPACE,
+                        CompositionRule.DIAGONAL_DYNAMIC,
+                        CompositionRule.SILHOUETTE_BACKLIGHT -> {
+                            tX = if (preferRightThird) 0.667f else 0.333f
+                        }
+                        CompositionRule.GOLDEN_RATIO -> {
+                            tX = if (preferRightThird) 0.618f else 0.382f
+                        }
+                        else -> Unit
+                    }
+                }
+                if ((rule == CompositionRule.NEGATIVE_SPACE || rule == CompositionRule.HORIZON_LOW_SKY || rule == CompositionRule.SILHOUETTE_BACKLIGHT) && tY in 0.42f..0.54f) {
+                    tY = 0.62f
+                }
                 out.add(
                     AiAngleOption(
                         label = obj.optString("label").trim().ifBlank {

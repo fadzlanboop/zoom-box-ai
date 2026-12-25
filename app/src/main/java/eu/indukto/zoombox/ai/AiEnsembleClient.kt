@@ -86,11 +86,12 @@ object AiEnsembleClient {
         val cleanDesc = sceneDescription.replace("\n", " ").take(420)
         val zStr = String.format(Locale.US, "%.1f", currentZoom)
         val taste = if (learnedStyleHint.isNotBlank()) " $learnedStyleHint" else ""
-        val prompt = "Pro photographer director (zoom ${zStr}x, base 23mm).$taste " +
+        val prompt = "Master editorial photographer director (zoom ${zStr}x, base 23mm).$taste " +
             "Camera scene description: \"$cleanDesc\". " +
-            "Identify ONLY the 1 single strongest main subject, best dynamic focal length (1.0=23mm wide, 1.3=30mm, 1.5=35mm, 2.2=50mm hero/frame, 2.8=65mm detail), concrete camera move tip, and rule from (RULE_OF_THIRDS, GOLDEN_RATIO, NATURAL_FRAME, SYMMETRY_LEADING, PORTRAIT_EYE_LINE, HORIZON_LOW_SKY, TRIANGLE_PYRAMID, DIAGONAL_DYNAMIC, NEGATIVE_SPACE, SILHOUETTE_BACKLIGHT, FLAT_LAY_OVERHEAD, LOW_ANGLE_HERO, CENTER_DOMINANT). " +
+            "Identify ONLY the 1 single strongest main subject, best dynamic focal length (1.0=23mm wide/scenic, 1.3=30mm environmental, 1.5=35mm thirds, 2.2=50mm hero/frame, 2.8=65mm detail), concrete camera move tip, and rule from (NEGATIVE_SPACE, RULE_OF_THIRDS, GOLDEN_RATIO, HORIZON_LOW_SKY, NATURAL_FRAME, SYMMETRY_LEADING, PORTRAIT_EYE_LINE, TRIANGLE_PYRAMID, DIAGONAL_DYNAMIC, SILHOUETTE_BACKLIGHT, FLAT_LAY_OVERHEAD, LOW_ANGLE_HERO, CENTER_DOMINANT). " +
+            "DO NOT always center the subject! For person+scenery, travel, or minimalist shots, place subject OFF-CENTER (targetX=0.33 or 0.67, targetY=0.58-0.66) so scenery dominates 2/3 of frame. Use center (0.5) ONLY for symmetry, frame-in-frame, flat-lay, or tight hero detail. " +
             "Reply ONLY minified JSON in $lang: " +
-            """{"lightingNote":"short tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[0.2,0.2,0.8,0.8],"angleTip":"concrete camera move","zoomReason":"why this mm","angles":[{"label":"<Style> <mm>mm","zoom":2.2,"rule":"NATURAL_FRAME","targetX":0.5,"targetY":0.45,"box":[0.2,0.2,0.8,0.8],"composition":"<Rule>","tip":"short move"},{"label":"<Alt> <mm>mm","zoom":1.0,"rule":"RULE_OF_THIRDS","targetX":0.33,"targetY":0.38,"box":[0.2,0.2,0.8,0.8],"composition":"Rule of Thirds","tip":"short tip"}]}]}"""
+            """{"lightingNote":"short tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[0.2,0.2,0.8,0.8],"angleTip":"concrete camera move","zoomReason":"why this mm","angles":[{"label":"<Style> <mm>mm","zoom":1.3,"rule":"NEGATIVE_SPACE","targetX":0.33,"targetY":0.62,"box":[0.2,0.2,0.8,0.8],"composition":"<Rule>","tip":"short move"},{"label":"<Alt> <mm>mm","zoom":2.1,"rule":"RULE_OF_THIRDS","targetX":0.67,"targetY":0.38,"box":[0.2,0.2,0.8,0.8],"composition":"Rule of Thirds","tip":"short tip"}]}]}"""
         return askEnsemble(prompt)?.second
     }
 

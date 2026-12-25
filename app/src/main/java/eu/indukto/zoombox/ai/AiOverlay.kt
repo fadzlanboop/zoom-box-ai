@@ -472,9 +472,13 @@ fun AiViewfinderOverlay(
         val baseYaw = liveAnchorYaw ?: result.anchorYaw
         val basePitch = liveAnchorPitch ?: result.anchorPitch
 
-        // Anchor target dead center (0.5, 0.5) so yellow/green box is ALWAYS perfectly centered.
-        val targetOffsetX = (result.box.centerX - 0.5f) * 1.25f
-        val targetOffsetY = (result.box.centerY - 0.5f) * 1.25f
+        // Anchor target to the pro-photographer composition point (targetX, targetY) —
+        // supports off-center Rule of Thirds / Negative Space / Scenic Dominance (left/right/lower third)
+        // as well as centered symmetry/frame-in-frame when the scene calls for it.
+        val desiredX = result.activeAngle.targetX.coerceIn(0.24f, 0.76f)
+        val desiredY = result.activeAngle.targetY.coerceIn(0.26f, 0.74f)
+        val targetOffsetX = (result.box.centerX - desiredX) * 1.25f
+        val targetOffsetY = (result.box.centerY - desiredY) * 1.25f
 
         var dyaw = levelState.yawDegrees - baseYaw
         while (dyaw > 180f) dyaw -= 360f
@@ -616,21 +620,23 @@ fun AiViewfinderOverlay(
                 if (isIndonesian) "Ketuk objek yang ingin difoto" else "Tap the subject to frame"
             }
             AiFlowStage.ALIGN_CAMERA -> {
+                val ruleTag = result?.let { if (isIndonesian) it.rule.labelId else it.rule.labelEn }.orEmpty()
+                val suffix = if (ruleTag.isNotBlank()) " • $ruleTag" else ""
                 if (!levelState.hasSensor) {
                     stringResource(R.string.ai_stage_align_no_sensor)
                 } else if (isInsideTarget) {
-                    if (isIndonesian) "Pas! Tahan sebentar..." else "Centered! Hold steady..."
+                    if (isIndonesian) "Pas! Tahan sebentar...$suffix" else "Locked! Hold steady...$suffix"
                 } else if (abs(alignNormX) >= abs(alignNormY)) {
                     if (alignNormX < 0f) {
-                        if (isIndonesian) "← Geser HP ke kiri" else "← Pan camera left"
+                        if (isIndonesian) "← Geser HP ke kiri$suffix" else "← Pan camera left$suffix"
                     } else {
-                        if (isIndonesian) "→ Geser HP ke kanan" else "→ Pan camera right"
+                        if (isIndonesian) "→ Geser HP ke kanan$suffix" else "→ Pan camera right$suffix"
                     }
                 } else {
                     if (alignNormY < 0f) {
-                        if (isIndonesian) "↑ Arahkan HP ke atas" else "↑ Tilt camera up"
+                        if (isIndonesian) "↑ Arahkan HP ke atas$suffix" else "↑ Tilt camera up$suffix"
                     } else {
-                        if (isIndonesian) "↓ Arahkan HP ke bawah" else "↓ Tilt camera down"
+                        if (isIndonesian) "↓ Arahkan HP ke bawah$suffix" else "↓ Tilt camera down$suffix"
                     }
                 }
             }
@@ -753,9 +759,11 @@ fun AiViewfinderOverlay(
                 label = "align_y"
             )
             Canvas(modifier = Modifier.fillMaxSize()) {
-                // Dead-center yellow/green target box (matches user requirement exactly)
-                val tx = size.width * 0.5f
-                val ty = size.height * 0.5f
+                // Pro-photographer composition target box (supports off-center left/right/lower third or center)
+                val desiredX = result.activeAngle.targetX.coerceIn(0.24f, 0.76f)
+                val desiredY = result.activeAngle.targetY.coerceIn(0.26f, 0.74f)
+                val tx = size.width * desiredX
+                val ty = size.height * desiredY
                 val maxTravelX = size.width * 0.32f
                 val maxTravelY = size.height * 0.28f
 
