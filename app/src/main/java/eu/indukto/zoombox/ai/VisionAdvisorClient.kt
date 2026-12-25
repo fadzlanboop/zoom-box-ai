@@ -539,10 +539,10 @@ object VisionAdvisorClient {
                         label = if (isIndonesian) "Rapi 30mm" else "Group 30mm",
                         box = groupBox,
                         zoom = groupZoom,
-                        composition = "Rule of Thirds",
+                        composition = if (subjectNames.size >= 3) (if (isIndonesian) CompositionRule.TRIANGLE_PYRAMID.labelId else CompositionRule.TRIANGLE_PYRAMID.labelEn) else "Rule of Thirds",
                         tip = if (isIndonesian) "Zoom ${String.format(Locale.US, "%.1f", groupZoom)}× memuat seluruh ${subjectNames.size} objek secara proporsional tanpa kepotong."
                               else "Zoom ${String.format(Locale.US, "%.1f", groupZoom)}× frames all ${subjectNames.size} objects cleanly.",
-                        rule = CompositionRule.RULE_OF_THIRDS,
+                        rule = if (subjectNames.size >= 3) CompositionRule.TRIANGLE_PYRAMID else CompositionRule.RULE_OF_THIRDS,
                         targetX = 0.5f,
                         targetY = 0.46f
                     ),
@@ -783,7 +783,7 @@ object VisionAdvisorClient {
                     composition = "Environmental",
                     tip = if (isIndonesian) "28mm memasukkan latar ruangan/lokasi untuk potret bercerita."
                           else "28mm includes surrounding environment for storytelling portraits.",
-                    rule = if (subjectNames.size >= 3) CompositionRule.TRIANGLE_PYRAMID else CompositionRule.RULE_OF_THIRDS,
+                    rule = CompositionRule.RULE_OF_THIRDS,
                     targetX = 0.5f,
                     targetY = 0.46f
                 )
