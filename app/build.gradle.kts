@@ -13,8 +13,8 @@ android {
     minSdk = 29
     targetSdk = 36
     val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
-    versionCode = 30380 + ciRunNumber
-    versionName = if (ciRunNumber > 0) "3.8.0-b$ciRunNumber" else "3.8.0"
+    versionCode = 30382 + ciRunNumber
+    versionName = if (ciRunNumber > 0) "3.8.2-b$ciRunNumber" else "3.8.2"
   }
 
   // Release keystore credentials come from environment variables.
@@ -95,7 +95,7 @@ dependencies {
   implementation(libs.haze.core)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  implementation(libs.mlkit.object.detection)
+  implementation(libs.mlkit.vision.detection)
   implementation(libs.litert)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

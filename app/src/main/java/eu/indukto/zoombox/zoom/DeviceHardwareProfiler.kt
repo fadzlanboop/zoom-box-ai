@@ -11,12 +11,17 @@ import android.hardware.camera2.CameraMetadata
 import android.os.Build
 import android.util.Log
 import androidx.compose.runtime.Stable
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Hardware capability tier automatically detected from real Camera2, sensor,
- * and memory telemetry — zero hardcoded brand lists, zero gimmicks.
+ * Hardware capability tier automatically detected from real 4-pillar telemetry:
+ *  1. Camera2 physical capabilities (level, sensor size, aperture, MP, OIS, optical tele, RAW, HQ ISP)
+ *  2. SoC / Chipset class (handles 6-8GB ex-flagships like S21/Pixel/Motorola & Camera2-locked China flagships)
+ *  3. Android Media Performance Class (API 31+ Google-verified camera/ISP performance certification)
+ *  4. Real system RAM (prevents 12-16GB flagships from misclassifying as Entry, and prevents 8GB budget phones
+ *     with entry SoCs from misclassifying as Flagship)
  */
 @Stable
 enum class HardwareTier {
@@ -25,15 +30,15 @@ enum class HardwareTier {
     ENTRY
 }
 
+private enum class SocTier {
+    FLAGSHIP,
+    UPPER_MID,
+    ENTRY,
+    UNKNOWN
+}
+
 /**
  * Per-tier computational AI HDR & Super-Res tuning parameters.
- *
- * - FLAGSHIP: Light, surgical polish that respects native high-MP / optical-tele
- *   sensor purity, avoids over-sharpening, and skips heavy CPU loops on >22MP
- *   native unzoomed captures to prevent OOM or detail smearing.
- * - MIDRANGE: Balanced crisp HDR + Catmull-Rom 4x super-res + zoom denoise.
- * - ENTRY ("HP kentang"): Stronger shadow/highlight recovery, clean bilateral
- *   denoise for noisy budget sensors, and memory-safe 2560px upscale cap.
  */
 @Stable
 data class AdaptiveHdrProfile(
@@ -129,7 +134,7 @@ data class DeviceHardwareProfile(
         parts.add(tierLabel)
         if (primaryMegapixels > 0) parts.add("${primaryMegapixels}MP")
         if (hasOpticalTelephoto && opticalTeleZoomRatio != null) {
-            val ratioText = String.format(java.util.Locale.US, "%.1f×", opticalTeleZoomRatio)
+            val ratioText = String.format(Locale.US, "%.1f×", opticalTeleZoomRatio)
             parts.add("Optical $ratioText")
         }
         val stab = when {
@@ -167,13 +172,52 @@ data class DeviceHardwareProfile(
 }
 
 /**
- * Probes real Camera2, hardware sensor, and memory capabilities on the user's
- * phone so TerasFrame adapts ISP quality keys, optical telephoto routing, and
- * AI HDR intensity to each device — from Flagship 50MP+ optical-zoom phones
- * down to entry-level devices.
+ * Probes real Camera2, SoC, Media Performance Class, sensor, and RAM capabilities
+ * so TerasFrame classifies Flagships (including 6-8GB ex-flagships like Galaxy S21 /
+ * Google Pixel / Motorola Edge and Camera2-locked China flagships like OPPO Find X /
+ * Honor Magic / Vivo X), Mid-Range, and Entry devices accurately.
  */
 object DeviceHardwareProfiler {
     private const val TAG = "DeviceHardwareProfiler"
+
+    private fun classifySocTier(): SocTier {
+        val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Build.SOC_MODEL.orEmpty()
+        } else ""
+        val raw = "$soc ${Build.HARDWARE} ${Build.BOARD} ${Build.MODEL}".uppercase(Locale.US)
+
+        // Flagship silicon: Snapdragon 8xx / 8 Gen / 8 Elite, Dimensity 9xxx (MT69xx),
+        // Google Tensor (GS101/GS201/Zuma/Laguna), Exynos 2xxx / 99x (s5e99xx), Kirin 9xxx
+        val flagshipPatterns = listOf(
+            "SM8", "SDM8", "8 GEN", "8 ELITE", "8S GEN", "KALAMA", "PINEAPPLE", "SUN",
+            "TARO", "LAHAINA", "KONA", "WAIPIO", "CROWN",
+            "MT69", "DIMENSITY 9",
+            "TENSOR", "GS101", "GS201", "ZUMA", "LAGUNA",
+            "EXYNOS 2", "EXYNOS2", "S5E99", "EXYNOS990", "EXYNOS982",
+            "KIRIN 9", "KIRIN9"
+        )
+        if (flagshipPatterns.any { raw.contains(it) }) return SocTier.FLAGSHIP
+
+        // Upper-midrange / Flagship-killer silicon: Snapdragon 7 Gen / 7+ / 778G,
+        // Dimensity 8xxx (MT689x), Exynos 1480/1580 (s5e8845/s5e8855)
+        val upperMidPatterns = listOf(
+            "SM7", "7 GEN", "7+ GEN", "778G", "782G",
+            "MT689", "DIMENSITY 8",
+            "S5E8845", "S5E8855", "EXYNOS 14", "EXYNOS 15", "EXYNOS14", "EXYNOS15"
+        )
+        if (upperMidPatterns.any { raw.contains(it) }) return SocTier.UPPER_MID
+
+        // Entry-level silicon: Helio G25-G99 / A-series, Unisoc/Spreadtrum T6xx/SC98xx,
+        // Snapdragon 4xx / 680 / 685 (SM4xxx, SM6225)
+        val entryPatterns = listOf(
+            "HELIO G", "HELIO A", "HELIO P", "MT67",
+            "UNISOC", "SPREADTRUM", "UMS9", "SC98", "T606", "T612", "T616", "T618",
+            "SM4", "SM6225", "SM6115", "BENGAL", "KHAJE"
+        )
+        if (entryPatterns.any { raw.contains(it) }) return SocTier.ENTRY
+
+        return SocTier.UNKNOWN
+    }
 
     fun detect(context: Context, catalog: LensCatalog.CatalogResult?): DeviceHardwareProfile {
         return try {
@@ -212,6 +256,11 @@ object DeviceHardwareProfiler {
                 sqrt(physSize.width * physSize.width + physSize.height * physSize.height)
             } else 6.8f
 
+            // Fast primary lens aperture (<= f/1.95 is a strong hardware indicator of quality optics)
+            val apertures = primaryChars?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
+            val minAperture = apertures?.minOrNull() ?: 2.2f
+            val hasFastAperture = minAperture in 1.0f..1.95f
+
             // Max native JPEG megapixels reported by the sensor stream map (or catalog)
             val maxJpegMp = runCatching {
                 val map = primaryChars?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -246,16 +295,13 @@ object DeviceHardwareProfiler {
                 (tele.equivFocalMm / primary.equivFocalMm).coerceIn(1.8f, 12.0f)
             } else null
 
-            // On Android 11+ logical multi-camera devices where Primary & Tele share the
-            // same logicalCameraId, binding the logical camera on PRIMARY lets CameraX/HAL
-            // automatically switch to the real Optical Telephoto lens at 3x/5x during shutter!
             val preferLogicalOptical = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 hasOpticalTele &&
                 primary != null &&
                 tele != null &&
                 primary.logicalCameraId == tele.logicalCameraId
 
-            // Device RAM (for OOM-safe upscale caps & tier scoring)
+            // Device RAM
             val totalRamGb = runCatching {
                 val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                 val memInfo = ActivityManager.MemoryInfo()
@@ -263,17 +309,24 @@ object DeviceHardwareProfiler {
                 ((memInfo.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)) + 0.4).toInt().coerceAtLeast(2)
             }.getOrDefault(6)
 
-            // Transparent hardware capability score
+            // Android 12+ Google Media Performance Class (verified low-latency camera + fast ISP)
+            val mediaPerfClass = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Build.VERSION.MEDIA_PERFORMANCE_CLASS
+            } else 0
+
+            val socTier = classifySocTier()
+
+            // 4-Pillar Hardware Capability Score
             var score = 0
             score += when (hwLevel) {
-                CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> 35
-                CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> 25
+                CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> 32
+                CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> 24
                 CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> 10
                 else -> 0
             }
             score += when {
-                primaryMp >= 48 || sensorDiagMm >= 9.5f -> 20
-                primaryMp >= 12 && sensorDiagMm >= 6.8f -> 12
+                primaryMp >= 48 || sensorDiagMm >= 9.0f -> 18
+                primaryMp >= 12 && (sensorDiagMm >= 6.8f || hasFastAperture) -> 12
                 else -> 4
             }
             if (hasOpticalTele) score += 15
@@ -281,16 +334,49 @@ object DeviceHardwareProfiler {
             if (hasGyroscope) score += 5
             if (supportsRaw) score += 10
             if (advertisesHqIsp) score += 5
+            if (hasFastAperture) score += 4
+
+            // SoC class weight (recognizes 6-8GB ex-flagships like S21/Pixel/Motorola & Camera2-locked flagships)
+            score += when (socTier) {
+                SocTier.FLAGSHIP -> 24
+                SocTier.UPPER_MID -> 12
+                SocTier.ENTRY -> -10
+                SocTier.UNKNOWN -> 0
+            }
+
+            // Google Media Performance Class bonus (API 31+)
+            if (mediaPerfClass >= Build.VERSION_CODES.TIRAMISU) score += 12
+            else if (mediaPerfClass >= Build.VERSION_CODES.S) score += 8
+
+            // RAM weight (avoid over-rewarding 8GB budget phones with entry SoCs)
             score += when {
-                totalRamGb >= 10 -> 10
-                totalRamGb >= 6 -> 5
+                totalRamGb >= 12 -> 12
+                totalRamGb >= 8 && socTier != SocTier.ENTRY -> 6
+                totalRamGb >= 6 && socTier != SocTier.ENTRY -> 4
                 else -> 0
             }
 
+            val hasProCameraSignal = hasOis || hasOpticalTele || supportsRaw ||
+                sensorDiagMm >= 8.5f ||
+                hwLevel == CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_3 ||
+                hwLevel == CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_FULL
+
             val tier = when {
-                score >= 72 -> HardwareTier.FLAGSHIP
-                score >= 40 -> HardwareTier.MIDRANGE
-                else -> HardwareTier.ENTRY
+                // Flagship silicon + at least 6GB RAM + any real pro camera signal OR >=12GB RAM
+                socTier == SocTier.FLAGSHIP && totalRamGb >= 6 && (hasProCameraSignal || totalRamGb >= 12 || hasFastAperture) ->
+                    HardwareTier.FLAGSHIP
+                // High-RAM (>=12GB) non-entry device with strong camera telemetry
+                totalRamGb >= 12 && socTier != SocTier.ENTRY && hasProCameraSignal && score >= 62 ->
+                    HardwareTier.FLAGSHIP
+                score >= 72 && socTier != SocTier.ENTRY ->
+                    HardwareTier.FLAGSHIP
+                // Anti-misclassification floor: Flagship SoC or >=12GB non-entry RAM never drops to Entry
+                socTier == SocTier.FLAGSHIP || (totalRamGb >= 12 && socTier != SocTier.ENTRY) ->
+                    HardwareTier.MIDRANGE
+                score >= 40 ->
+                    HardwareTier.MIDRANGE
+                else ->
+                    HardwareTier.ENTRY
             }
 
             val supportsHqStill = advertisesHqIsp && tier != HardwareTier.ENTRY
@@ -318,8 +404,9 @@ object DeviceHardwareProfiler {
             )
             Log.i(
                 TAG,
-                "Detected: ${profile.summaryLabel(false)} | score=$score hw=$hwLevelName " +
-                    "diag=${String.format(java.util.Locale.US, "%.1f", sensorDiagMm)}mm ram=${totalRamGb}GB " +
+                "Detected: ${profile.summaryLabel(false)} | score=$score soc=$socTier " +
+                    "mpc=$mediaPerfClass hw=$hwLevelName ap=f/$minAperture " +
+                    "diag=${String.format(Locale.US, "%.1f", sensorDiagMm)}mm ram=${totalRamGb}GB " +
                     "logicalOptZoom=$preferLogicalOptical"
             )
             profile
