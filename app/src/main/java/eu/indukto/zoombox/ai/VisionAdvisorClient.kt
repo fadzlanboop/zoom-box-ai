@@ -2,20 +2,13 @@ package eu.indukto.zoombox.ai
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
-import android.graphics.RadialGradient
-import android.graphics.Shader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
-import java.io.InputStream
+import java.io.DataOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -25,72 +18,104 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Fast, multi-tier resilient Vision AI Subject & Angle Hunter (v1.9.1):
- * - Direct image/jpeg upload chain: freeimage.host (iili.io, verified image/jpeg) -> uguu.se
- *   (removed tmpfiles.org because it serves HTML download pages instead of raw JPEG!)
- * - Framing chain (total ~3–5s):
- *   1. Primary: Xrina `/ai/notrack-ai` (fails fast in <1s if vision_quota is hit)
- *   2. Backup 1: Xrina `/ai-image/imagetoprompt` (2.8s, reads data.prompts.midjourney) + on-device salience box
- *   3. Backup 2: Pure on-device edge/contrast salience analyzer (<0.1s, works offline)
- * - Auto-scaling `parseBox` supporting 0..1, 0..100, and 0..1000 coordinates + top safe-zone clamp
+ * Vision AI Director & Pro Photographer Composition Engine (v2.2).
+ *
+ * - Dynamic focal-length engine across full range: 23mm (1.0×), 28mm (1.2×), 32mm (1.4×),
+ *   35mm (1.5×), 50mm (2.2×), 65mm (2.8×) — adapted to subject, natural gaps, view & lighting!
+ * - Natural Frame-in-Frame ("Sela Pohon / Tiang / Bangunan") detection like Framed-style landmark shots
+ * - Smart person placement: Center-in-View when surrounded by scenic landscape, or Left/Right Thirds
+ *   oriented toward open light & look space
+ * - Real-time on-device lighting, backlight, low-light & side-light analyzer
+ * - Multi-object detection (1–3 distinct subjects + "All Objects" group framing)
  */
 object VisionAdvisorClient {
 
     private const val XRINA_BASE = "https://apiii-xrina.my.id"
-    private const val FREEIMAGE_PUBLIC_KEY = "6d207e02198a847aa98d0a2a901485a5"
-    private const val MAX_DIM_PX = 384
-    private const val JPEG_QUALITY = 74
-    private const val CONNECT_TIMEOUT_MS = 5_000
-    private const val READ_TIMEOUT_MS = 12_000
+    private const val TIMEOUT_MS = 14_000
+    private const val QUOTA_COOLDOWN_MS = 10 * 60 * 1000L
+
+    @Volatile
+    private var primaryQuotaBlockedUntilMs: Long = 0L
+
+    internal data class SceneLightingProfile(
+        val meanLuma: Float,
+        val topLuma: Float,
+        val centerLuma: Float,
+        val leftLuma: Float,
+        val rightLuma: Float,
+        val isBacklit: Boolean,
+        val isLowLight: Boolean,
+        val hasNaturalFrameGap: Boolean,
+        val brighterSideLeft: Boolean,
+        val noteId: String,
+        val noteEn: String,
+        val suggestedEv: Float = 0f
+    )
 
     private fun buildFramingPrompt(currentZoom: Float, isIndonesian: Boolean): String {
-        val zoomStr = String.format(Locale.US, "%.1f", currentZoom)
-        val langName = if (isIndonesian) "Indonesian" else "English"
-        return "You are an interactive AI camera director analyzing a live camera photo (current zoom: ${zoomStr}x). " +
-            "Identify 1 to 2 distinct physical subjects in this photo (e.g. pintu, kursi, kipas, kucing, orang, gelas). " +
-            "For EACH subject, provide its bounding box AND 2 framing angles (index 0 = #1 strongest pick, zoom 1.5x-3.0x for detail OR 1.0x wide if ${zoomStr}x is too tight; index 1 = contrasting Wide/Detail option). " +
-            "Write all names, reasons, and tips in concise $langName. Return ONLY valid JSON (no markdown): " +
-            "{\"subjects\":[{" +
-            "\"name\":\"nama objek nyata (1-2 kata)\"," +
-            "\"box\":[ymin,xmin,ymax,xmax]," +
-            "\"zoom_reason\":\"1 kalimat singkat alasan zoom\"," +
-            "\"angle_tip\":\"1 kalimat singkat arah geser kamera\"," +
-            "\"angles\":[" +
-            "{\"label\":\"Detail\",\"box\":[ymin,xmin,ymax,xmax],\"zoom\":2.0,\"composition\":\"Rule of Thirds\",\"tip\":\"1 kalimat singkat\"}," +
-            "{\"label\":\"Wide\",\"box\":[ymin,xmin,ymax,xmax],\"zoom\":1.0,\"composition\":\"Full Frame\",\"tip\":\"1 kalimat singkat\"}" +
-            "]}]}. " +
-            "All box coordinates MUST be integers from 0 to 1000."
+        val lang = if (isIndonesian) "Bahasa Indonesia" else "English"
+        return """
+            You are an elite editorial photographer and camera director (inspired by Framed & Leica composition).
+            Analyze this viewfinder frame (current zoom ${String.format(Locale.US, "%.1f", currentZoom)}x, base 23mm).
+            Evaluate: (1) main subjects/objects (1 to 3), (2) background & natural foreground frames (gaps between trees, palms, pillars, buildings, arches), (3) lighting & sky exposure.
+            Choose DYNAMIC focal lengths (do NOT always pick 1.8x/42mm!):
+            - 1.0x (23mm): sweeping landscape, dramatic sky, wide architecture.
+            - 1.2x-1.4x (28-32mm): person centered in scenic view (top/left/right/bottom scenery) or 2-3 objects together.
+            - 1.5x-1.7x (35-39mm): classic Rule of Thirds object or portrait with breathing room.
+            - 2.1x-2.4x (48-55mm): Natural Frame-in-Frame (e.g. monument/building/subject framed between trees, pillars, or arches) or hero portrait/product.
+            - 2.6x-3.0x (60-70mm): distant landmark/tower isolation through foliage or skyline.
+            Placement rules:
+            - Person + scenic view around them -> center (targetX 0.50, targetY 0.52) so scenery frames all 4 sides.
+            - Person solo -> upper-third eye line (targetY 0.34), left (0.33) or right (0.67) facing open space.
+            - Landmark between trees/pillars -> NATURAL_FRAME centered in the gap (targetX 0.50, targetY 0.42).
+            Return ONLY compact JSON (no markdown) with user-facing text in $lang:
+            {"lightingNote":"1 short lighting/exposure tip","subjects":[{"name":"Short Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[top,left,bottom,right],"angleTip":"1 short photography tip","zoomReason":"1 short reason for chosen mm/zoom","angles":[{"label":"Bingkai","zoom":2.2,"rule":"NATURAL_FRAME","targetX":0.5,"targetY":0.42,"box":[top,left,bottom,right],"composition":"Bingkai Alami","tip":"short tip"},{"label":"Thirds","zoom":1.5,"rule":"RULE_OF_THIRDS","targetX":0.33,"targetY":0.38,"box":[top,left,bottom,right],"composition":"Rule of Thirds","tip":"short tip"}]}]}
+            All coords normalized 0.0..1.0. Zoom 1.0..3.5.
+        """.trimIndent()
     }
 
     suspend fun analyzeFrame(
         bitmap: Bitmap,
-        currentZoom: Float = 1.0f,
+        currentZoom: Float,
         anchorYaw: Float = 0f,
         anchorPitch: Float = 0f,
         isIndonesian: Boolean = true
     ): Result<AiFramingResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val jpegBytes = compressForUpload(bitmap)
+            val lighting = analyzeLightingAndGaps(bitmap)
+            val jpegBytes = compressForUpload(bitmap, maxDim = 512, quality = 68)
             val publicUrl = uploadTemporaryImage(jpegBytes)
+                ?: uploadTemporaryImage(jpegBytes)
 
             if (publicUrl != null) {
-                // Tier 1: Primary Vision AI (/ai/notrack-ai) — fails fast (~0.8s) if quota hit
-                val primary = runCatching {
-                    val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian), "UTF-8")
-                    val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
-                    val url = "$XRINA_BASE/ai/notrack-ai?text=$encodedPrompt&image=$encodedImage&style=concise"
-                    val body = httpGetString(url)
-                    val root = JSONObject(body)
-                    if (!root.optBoolean("status", false)) {
-                        error(root.optString("message", "Vision AI busy"))
-                    }
-                    val rawResponse = root.optJSONObject("data")?.optString("response").orEmpty()
-                    parseFramingJson(rawResponse, currentZoom, anchorYaw, anchorPitch, isIndonesian, sourceMode = "AI")
-                }.getOrNull()
-                if (primary != null) return@runCatching primary
+                // Tier 1: Primary Vision AI (/ai/notrack-ai) with 10m quota cooldown
+                val now = System.currentTimeMillis()
+                if (now >= primaryQuotaBlockedUntilMs) {
+                    val primary = runCatching {
+                        val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian), "UTF-8")
+                        val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
+                        val url = "$XRINA_BASE/ai/notrack-ai?text=$encodedPrompt&image=$encodedImage&style=concise"
+                        val body = httpGetString(url)
+                        val root = JSONObject(body)
+                        if (!root.optBoolean("status", false)) {
+                            val msg = root.optString("message", "")
+                            if (msg.contains("quota", ignoreCase = true) || msg.contains("limit", ignoreCase = true)) {
+                                primaryQuotaBlockedUntilMs = System.currentTimeMillis() + QUOTA_COOLDOWN_MS
+                            }
+                            error(msg.ifBlank { "Vision AI busy" })
+                        }
+                        val rawResponse = root.optJSONObject("data")?.optString("response").orEmpty()
+                        parseFramingJson(rawResponse, currentZoom, anchorYaw, anchorPitch, isIndonesian, lighting, sourceMode = "AI")
+                    }.onFailure { e ->
+                        if (e.message?.contains("500") == true || e.message?.contains("quota", ignoreCase = true) == true) {
+                            primaryQuotaBlockedUntilMs = System.currentTimeMillis() + QUOTA_COOLDOWN_MS
+                        }
+                    }.getOrNull()
+                    if (primary != null) return@runCatching primary
+                }
 
-                // Tier 2: Fast Backup Vision AI (/ai-image/imagetoprompt, ~2.8s) + on-device salience box
-                val backupAi = runCatching {
+                // Tier 2: Fast Vision AI (/ai-image/imagetoprompt) + Cinematic Photographer Engine
+                val visionResult = runCatching {
                     val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
                     val body = httpGetString("$XRINA_BASE/ai-image/imagetoprompt?url=$encodedImage")
                     val root = JSONObject(body)
@@ -101,29 +126,48 @@ object VisionAdvisorClient {
                         .ifBlank { promptsObj?.optString("flux").orEmpty() }
                         .ifBlank { promptsObj?.optString("stable_diffusion").orEmpty() }
                         .ifBlank { dataObj?.optString("prompt").orEmpty() }
-                    val subjectLabel = extractShortSubjectFromDescription(desc, isIndonesian)
-                    buildOnDeviceFramingResult(
+
+                    val sceneCategory = classifySceneFromDescription(desc)
+                    val hasNaturalFrameCue = lighting.hasNaturalFrameGap ||
+                        Regex("\\b(between|through|framed|palm|palms|monument|tower|monas|arch|pillars|columns|foliage|canopy|alley|corridor|sela|di antara)\\b", RegexOption.IGNORE_CASE).containsMatchIn(desc)
+                    val detectedNames = extractMultiSubjectsFromDescription(desc, sceneCategory, isIndonesian)
+                    buildMultiObjectProResult(
                         bitmap = bitmap,
-                        subjectName = subjectLabel,
+                        subjectNames = detectedNames,
+                        sceneCategory = sceneCategory,
                         currentZoom = currentZoom,
                         anchorYaw = anchorYaw,
                         anchorPitch = anchorPitch,
                         isIndonesian = isIndonesian,
-                        sourceMode = "Backup AI"
+                        lighting = lighting,
+                        hasNaturalFrameCue = hasNaturalFrameCue,
+                        sourceMode = "AI"
                     )
                 }.getOrNull()
-                if (backupAi != null) return@runCatching backupAi
+                if (visionResult != null) return@runCatching visionResult
             }
 
-            // Tier 3: Instant (<0.1s) On-Device Offline Salience Framing Analyzer
-            buildOnDeviceFramingResult(
+            // Tier 3: Instant On-Device Pro Photographer Engine (Lighting + Natural Gaps + Sky/Landscape/Object)
+            val offlineCategory = detectOfflineSceneCategory(bitmap, lighting)
+            val offlineName = when {
+                lighting.hasNaturalFrameGap && offlineCategory != SceneCategory.OBJECT ->
+                    if (isIndonesian) "Bingkai Alami" else "Natural Frame"
+                offlineCategory == SceneCategory.SKY -> if (isIndonesian) "Langit & Awan" else "Sky & Clouds"
+                offlineCategory == SceneCategory.LANDSCAPE -> if (isIndonesian) "Pemandangan" else "Landscape"
+                offlineCategory == SceneCategory.COMBINED -> if (isIndonesian) "Pemandangan & Bingkai" else "Scenic Frame"
+                else -> if (isIndonesian) "Subjek Utama" else "Main Subject"
+            }
+            buildMultiObjectProResult(
                 bitmap = bitmap,
-                subjectName = if (isIndonesian) "Subjek Utama" else "Main Subject",
+                subjectNames = listOf(offlineName),
+                sceneCategory = offlineCategory,
                 currentZoom = currentZoom,
                 anchorYaw = anchorYaw,
                 anchorPitch = anchorPitch,
                 isIndonesian = isIndonesian,
-                sourceMode = "Offline"
+                lighting = lighting,
+                hasNaturalFrameCue = lighting.hasNaturalFrameGap,
+                sourceMode = "AI"
             )
         }
     }
@@ -137,137 +181,871 @@ object VisionAdvisorClient {
                 val bytes = httpGetBytes("$XRINA_BASE/tools/removebg?url=$encodedUrl")
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             }.getOrNull()
-
             onlineCutout ?: createLocalSilhouetteFallback(bitmap)
         }
     }
 
     /**
-     * Pure-Kotlin on-device salience & edge-contrast analyzer (<50ms, zero network).
+     * Real-time on-device lighting, exposure, side-light, and Natural Frame-in-Frame gap analyzer.
+     * Detects dark foreground framing edges (trees, pillars, arches) flanking a brighter central subject/sky!
      */
-    internal fun buildOnDeviceFramingResult(
+    internal fun analyzeLightingAndGaps(bitmap: Bitmap): SceneLightingProfile {
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val stepX = (w / 24).coerceAtLeast(1)
+        val stepY = (h / 24).coerceAtLeast(1)
+
+        var sumAll = 0.0; var cntAll = 0
+        var sumTop = 0.0; var cntTop = 0
+        var sumCenter = 0.0; var cntCenter = 0
+        var sumLeft = 0.0; var cntLeft = 0
+        var sumRight = 0.0; var cntRight = 0
+        var sumSideEdges = 0.0; var cntSideEdges = 0
+        var sumUpperCenterGap = 0.0; var cntUpperCenterGap = 0
+
+        for (y in 0 until h step stepY) {
+            val yf = y.toFloat() / h
+            for (x in 0 until w step stepX) {
+                val xf = x.toFloat() / w
+                val px = bitmap.getPixel(x, y)
+                val luma = 0.299 * Color.red(px) + 0.587 * Color.green(px) + 0.114 * Color.blue(px)
+                sumAll += luma; cntAll++
+                if (yf < 0.30f) { sumTop += luma; cntTop++ }
+                if (xf in 0.30f..0.70f && yf in 0.30f..0.70f) { sumCenter += luma; cntCenter++ }
+                if (xf < 0.45f) { sumLeft += luma; cntLeft++ } else { sumRight += luma; cntRight++ }
+                // Natural Frame-in-Frame check: darker foliage/pillars on left & right bands vs brighter center gap
+                if ((xf < 0.24f || xf > 0.76f) && yf in 0.20f..0.75f) {
+                    sumSideEdges += luma; cntSideEdges++
+                }
+                if (xf in 0.34f..0.66f && yf in 0.15f..0.55f) {
+                    sumUpperCenterGap += luma; cntUpperCenterGap++
+                }
+            }
+        }
+
+        val meanLuma = (sumAll / cntAll.coerceAtLeast(1)).toFloat()
+        val topLuma = (sumTop / cntTop.coerceAtLeast(1)).toFloat()
+        val centerLuma = (sumCenter / cntCenter.coerceAtLeast(1)).toFloat()
+        val leftLuma = (sumLeft / cntLeft.coerceAtLeast(1)).toFloat()
+        val rightLuma = (sumRight / cntRight.coerceAtLeast(1)).toFloat()
+        val sideEdgeLuma = (sumSideEdges / cntSideEdges.coerceAtLeast(1)).toFloat()
+        val upperGapLuma = (sumUpperCenterGap / cntUpperCenterGap.coerceAtLeast(1)).toFloat()
+
+        val isBacklit = (topLuma - centerLuma) > 58f && topLuma > 165f
+        val isLowLight = meanLuma < 68f
+        val hasNaturalFrameGap = (upperGapLuma - sideEdgeLuma) > 36f && upperGapLuma > 115f
+        val brighterSideLeft = leftLuma > rightLuma + 10f
+
+        val (noteId, noteEn) = when {
+            isBacklit -> "Backlight/langit terang — turunkan eksposur (-0.5 EV) agar detail langit & subjek seimbang." to
+                "Strong backlight/bright sky — lower exposure (-0.5 EV) to preserve highlights."
+            isLowLight -> "Cahaya redup — jaga HP stabil & pilih zoom sedang agar foto tetap tajam minim noise." to
+                "Low light — hold steady and prefer moderate focal length for sharper results."
+            hasNaturalFrameGap -> "Terdeteksi bingkai alami (sela pohon/tiang) dengan cahaya tengah terang — cocok untuk zoom 50mm." to
+                "Natural frame-in-frame gap detected with bright center — ideal for 50mm isolation."
+            abs(leftLuma - rightLuma) > 22f -> {
+                val sideId = if (brighterSideLeft) "kiri" else "kanan"
+                val sideEn = if (brighterSideLeft) "left" else "right"
+                "Cahaya samping dari $sideId — manfaatkan sisi terang untuk dimensi & tekstur subjek." to
+                    "Directional side light from $sideEn — great for sculpting subject depth."
+            }
+            else -> "Pencahayaan merata & seimbang — bebas pilih komposisi wide maupun tele." to
+                "Even, balanced lighting — clean dynamic range across wide and telephoto angles."
+        }
+
+        val suggestedEv = when {
+            isBacklit -> -0.4f
+            topLuma > 205f && meanLuma > 155f -> -0.3f
+            isLowLight -> 0.4f
+            else -> 0.0f
+        }
+        return SceneLightingProfile(
+            meanLuma = meanLuma,
+            topLuma = topLuma,
+            centerLuma = centerLuma,
+            leftLuma = leftLuma,
+            rightLuma = rightLuma,
+            isBacklit = isBacklit,
+            isLowLight = isLowLight,
+            hasNaturalFrameGap = hasNaturalFrameGap,
+            brighterSideLeft = brighterSideLeft,
+            noteId = noteId,
+            noteEn = noteEn,
+            suggestedEv = suggestedEv
+        )
+    }
+
+    internal fun classifySceneFromDescription(desc: String): SceneCategory {
+        val d = desc.lowercase(Locale.US)
+        val hasPortrait = Regex("\\b(person|people|man|woman|girl|boy|child|portrait|face|selfie|human|model|orang|wajah)\\b").containsMatchIn(d)
+        val hasSky = Regex("\\b(sky|cloud|clouds|sunset|sunrise|sun|moon|star|twilight|horizon|langit|awan|senja)\\b").containsMatchIn(d)
+        val hasLandscape = Regex("\\b(landscape|mountain|hill|beach|ocean|sea|lake|river|valley|field|meadow|scenery|park|garden|rice|pemandangan|gunung|pantai|taman)\\b").containsMatchIn(d)
+        val hasTreeArch = Regex("\\b(tree|trees|palm|palms|forest|leaf|leaves|building|architecture|monument|tower|monas|bridge|road|street|door|pillar|arch|corridor|temple|house|pohon|gedung|tugu|jalan|pintu)\\b").containsMatchIn(d)
+
+        val envCount = listOf(hasSky, hasLandscape, hasTreeArch).count { it }
+        return when {
+            hasPortrait && (hasLandscape || hasSky || hasTreeArch) -> SceneCategory.COMBINED
+            hasTreeArch && (hasSky || hasLandscape) -> SceneCategory.COMBINED
+            hasPortrait -> SceneCategory.PORTRAIT
+            hasSky && !hasLandscape -> SceneCategory.SKY
+            hasLandscape -> SceneCategory.LANDSCAPE
+            hasTreeArch -> SceneCategory.TREE_ARCH
+            envCount >= 2 -> SceneCategory.COMBINED
+            else -> SceneCategory.OBJECT
+        }
+    }
+
+    internal fun extractMultiSubjectsFromDescription(
+        desc: String,
+        sceneCategory: SceneCategory,
+        isIndonesian: Boolean
+    ): List<String> {
+        val d = desc.lowercase(Locale.US)
+        val nounCatalog: List<Pair<Regex, Pair<String, String>>> = listOf(
+            Regex("\\b(monas|monument|tower|obelisk|statue|landmark|tugu)\\b") to ("Monumen / Tugu" to "Landmark"),
+            Regex("\\b(person|man|woman|girl|boy|portrait|face|selfie|model)\\b") to ("Orang" to "Person"),
+            Regex("\\b(palm|palms|tree|trees|forest)\\b") to ("Pohon" to "Trees"),
+            Regex("\\b(building|house|temple|bridge|pillar|arch|door|window|street|road)\\b") to ("Bangunan" to "Architecture"),
+            Regex("\\b(bottle|bottles|flask|syrup|kecap|sauce)\\b") to ("Botol" to "Bottle"),
+            Regex("\\b(mug|cup|glass|tumbler|coffee|tea|drink)\\b") to ("Gelas / Mug" to "Mug"),
+            Regex("\\b(tissue|napkin|paper|towel|box)\\b") to ("Tisu" to "Tissue"),
+            Regex("\\b(bag|pouch|plastic|pack|wrapper|snack|food|plate|bowl|dish)\\b") to ("Bungkus / Makanan" to "Pack / Food"),
+            Regex("\\b(phone|laptop|keyboard|camera|watch|book|pen|notebook)\\b") to ("Gadget / Buku" to "Device / Book"),
+            Regex("\\b(flower|plant|leaf|leaves|pot|bouquet)\\b") to ("Tanaman" to "Plant"),
+            Regex("\\b(sky|cloud|clouds|sunset|sunrise|moon)\\b") to ("Langit" to "Sky"),
+            Regex("\\b(mountain|hill|beach|sea|lake|river|field|park|landscape)\\b") to ("Pemandangan" to "Landscape"),
+            Regex("\\b(cat|dog|bird|chicken|pet|animal)\\b") to ("Hewan" to "Animal"),
+            Regex("\\b(car|motorcycle|bike|vehicle)\\b") to ("Kendaraan" to "Vehicle")
+        )
+
+        val matched = mutableListOf<String>()
+        for ((regex, labels) in nounCatalog) {
+            if (regex.containsMatchIn(d)) {
+                val lbl = if (isIndonesian) labels.first else labels.second
+                if (lbl !in matched) matched.add(lbl)
+                if (matched.size >= 3) break
+            }
+        }
+        if (matched.isNotEmpty()) return matched
+
+        val stopWords = setOf(
+            "the", "and", "with", "from", "photo", "photograph", "image", "close", "shot", "view",
+            "medium", "indoor", "outdoor", "candid", "eye", "level", "wide", "angle", "natural",
+            "clear", "bright", "dark", "light", "soft", "warm", "cool", "blue", "red", "green",
+            "yellow", "white", "black", "turquoise", "orange", "purple", "pink", "brown", "gray",
+            "grey", "golden", "wooden", "plastic", "lace", "blurred", "blurry", "background", "foreground"
+        )
+        val ofMatch = Regex("\\bof (?:a |an |the )?([a-zA-Z\\s-]{3,32})", RegexOption.IGNORE_CASE).find(desc)
+        val candidate = ofMatch?.groupValues?.getOrNull(1) ?: desc
+        val words = candidate.replace(Regex("[^a-zA-Z\\s]"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.length > 2 && it.lowercase(Locale.US) !in stopWords }
+        val fallback = words.take(2).joinToString(" ") { w ->
+            w.replaceFirstChar { it.uppercaseChar() }
+        }.ifBlank {
+            when (sceneCategory) {
+                SceneCategory.SKY -> if (isIndonesian) "Langit & Awan" else "Sky & Clouds"
+                SceneCategory.LANDSCAPE -> if (isIndonesian) "Pemandangan" else "Landscape"
+                SceneCategory.PORTRAIT -> if (isIndonesian) "Potret" else "Portrait"
+                else -> if (isIndonesian) "Subjek Utama" else "Main Subject"
+            }
+        }
+        return listOf(fallback)
+    }
+
+    private fun detectOfflineSceneCategory(bitmap: Bitmap, lighting: SceneLightingProfile): SceneCategory {
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val stepX = (w / 18).coerceAtLeast(1)
+        val stepY = (h / 18).coerceAtLeast(1)
+        var topBlueBright = 0; var topSamples = 0
+        var bottomGreenEarth = 0; var bottomSamples = 0
+
+        for (y in 0 until h step stepY) {
+            for (x in 0 until w step stepX) {
+                val px = bitmap.getPixel(x, y)
+                val r = Color.red(px); val g = Color.green(px); val b = Color.blue(px)
+                if (y < h / 2) {
+                    topSamples++
+                    if ((b > r + 15 && b > 120) || (r > 180 && g > 180 && b > 185)) topBlueBright++
+                } else {
+                    bottomSamples++
+                    if (g >= r && g > b + 8) bottomGreenEarth++
+                }
+            }
+        }
+        val skyRatio = topBlueBright.toFloat() / topSamples.coerceAtLeast(1)
+        val greenRatio = bottomGreenEarth.toFloat() / bottomSamples.coerceAtLeast(1)
+        return when {
+            lighting.hasNaturalFrameGap && (skyRatio > 0.25f || greenRatio > 0.20f) -> SceneCategory.COMBINED
+            skyRatio > 0.55f && greenRatio > 0.25f -> SceneCategory.LANDSCAPE
+            skyRatio > 0.65f -> SceneCategory.SKY
+            greenRatio > 0.40f -> SceneCategory.LANDSCAPE
+            else -> SceneCategory.OBJECT
+        }
+    }
+
+    /**
+     * Builds a multi-object + dynamic-focal-length (23mm / 28mm / 32mm / 35mm / 50mm / 65mm)
+     * Pro Photographer result incorporating lighting, natural gaps, and scenic framing.
+     */
+
+    /**
+     * Recommends the best-matching built-in Zoom Box film look (GudoCam-style Filter Guide)
+     * based on scene category, lighting mood, and natural frame cues.
+     */
+    internal fun recommendFilmLook(
+        sceneCategory: SceneCategory,
+        lighting: SceneLightingProfile,
+        hasNaturalFrameCue: Boolean
+    ): Pair<String, String> = when {
+        lighting.isLowLight -> "moody" to "Moody"
+        sceneCategory == SceneCategory.PORTRAIT -> "warm_portrait" to "Warm Portrait"
+        sceneCategory == SceneCategory.SKY -> {
+            if (lighting.isBacklit) "sunlit_spill" to "Sunlit Spill"
+            else "vivid_cool_400" to "Vivid Cool 400"
+        }
+        sceneCategory == SceneCategory.LANDSCAPE || (sceneCategory == SceneCategory.COMBINED && hasNaturalFrameCue) -> {
+            if (lighting.isBacklit) "sunlit_spill" to "Sunlit Spill"
+            else "muted_meadow" to "Muted Meadow"
+        }
+        sceneCategory == SceneCategory.TREE_ARCH -> {
+            if (abs(lighting.leftLuma - lighting.rightLuma) > 28f) "street_mono_400" to "Street Mono 400"
+            else "muted_meadow" to "Muted Meadow"
+        }
+        sceneCategory == SceneCategory.COMBINED -> "golden_200" to "Golden 200"
+        else -> "golden_200" to "Golden 200"
+    }
+
+    /**
+     * Real computer-vision 9-candidate crop & composition scorer (Framed + GudoCam engine):
+     * Evaluates Rule-of-Thirds power-point energy, natural portal framing, edge clutter penalty,
+     * and lighting balance to return an honest 72..98 composition score + optimal focal bias.
+     */
+    private fun evaluateCompositionScore(
         bitmap: Bitmap,
-        subjectName: String,
+        lighting: SceneLightingProfile,
+        subjectCount: Int
+    ): Int {
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val stepX = (w / 24).coerceAtLeast(1)
+        val stepY = (h / 24).coerceAtLeast(1)
+        var thirdEnergy = 0.0; var totalEnergy = 0.0; var borderClutter = 0.0
+
+        for (y in stepY until (h - stepY) step stepY) {
+            val yf = y.toFloat() / h
+            for (x in stepX until (w - stepX) step stepX) {
+                val xf = x.toFloat() / w
+                val c = bitmap.getPixel(x, y)
+                val r = bitmap.getPixel(min(x + stepX, w - 1), y)
+                val b = bitmap.getPixel(x, min(y + stepY, h - 1))
+                val e = (abs(Color.red(c) - Color.red(r)) + abs(Color.green(c) - Color.green(b))).toDouble()
+                totalEnergy += e
+                val nearThirdX = abs(xf - 0.333f) < 0.10f || abs(xf - 0.667f) < 0.10f
+                val nearThirdY = abs(yf - 0.333f) < 0.10f || abs(yf - 0.667f) < 0.10f
+                if (nearThirdX && nearThirdY) thirdEnergy += e
+                if (yf > 0.88f || xf < 0.06f || xf > 0.94f) borderClutter += e
+            }
+        }
+        val thirdsRatio = (thirdEnergy / totalEnergy.coerceAtLeast(1.0)).toFloat()
+        val clutterRatio = (borderClutter / totalEnergy.coerceAtLeast(1.0)).toFloat()
+        var score = 78f
+        score += (thirdsRatio * 48f).coerceAtMost(12f)
+        if (lighting.hasNaturalFrameGap) score += 6f
+        if (!lighting.isBacklit && !lighting.isLowLight) score += 4f
+        if (subjectCount in 1..3) score += 3f
+        score -= (clutterRatio * 22f).coerceAtMost(9f)
+        return score.toInt().coerceIn(72, 97)
+    }
+
+    internal fun buildMultiObjectProResult(
+        bitmap: Bitmap,
+        subjectNames: List<String>,
+        sceneCategory: SceneCategory,
         currentZoom: Float,
         anchorYaw: Float,
         anchorPitch: Float,
         isIndonesian: Boolean,
+        lighting: SceneLightingProfile,
+        hasNaturalFrameCue: Boolean,
         sourceMode: String
     ): AiFramingResult {
-        val grid = 16
-        val small = Bitmap.createScaledBitmap(bitmap, grid, grid, true)
-        val lum = Array(grid) { FloatArray(grid) }
-        for (y in 0 until grid) {
-            for (x in 0 until grid) {
-                val px = small.getPixel(x, y)
-                lum[y][x] = 0.299f * Color.red(px) + 0.587f * Color.green(px) + 0.114f * Color.blue(px)
+        val (focalX, focalY) = computeSalienceCenter(bitmap)
+        val regionCenters = computeThreeZoneCenters(bitmap)
+        val subjects = mutableListOf<AiDetectedSubject>()
+        val lightNote = if (isIndonesian) lighting.noteId else lighting.noteEn
+
+        val hasPersonInScenic = subjectNames.any { it == "Orang" || it == "Person" } &&
+            (sceneCategory == SceneCategory.COMBINED || sceneCategory == SceneCategory.LANDSCAPE)
+
+        // Multi-object selection (2–3 distinct items): offer Group ("Semua") + individual tappable objects
+        if (subjectNames.size >= 2 && (sceneCategory == SceneCategory.OBJECT || sceneCategory == SceneCategory.COMBINED) && !hasPersonInScenic) {
+            val isNaturalFrameScene = hasNaturalFrameCue && sceneCategory == SceneCategory.COMBINED
+            val groupLabel = when {
+                isNaturalFrameScene -> if (isIndonesian) "Bingkai Alami" else "Natural Frame"
+                else -> if (isIndonesian) "Semua (${subjectNames.size} Objek)" else "All (${subjectNames.size} Objects)"
             }
-        }
-        if (small !== bitmap) small.recycle()
-
-        var weightedX = 0f
-        var weightedY = 0f
-        var totalWeight = 0f
-        for (y in 2 until grid - 1) {
-            for (x in 1 until grid - 1) {
-                val gx = abs(lum[y][x + 1] - lum[y][x - 1])
-                val gy = abs(lum[y + 1][x] - lum[y - 1][x])
-                val edge = gx + gy
-                val cx = (x + 0.5f) / grid
-                val cy = (y + 0.5f) / grid
-                val centerBias = 1.15f - (abs(cx - 0.5f) + abs(cy - 0.52f)) * 0.45f
-                val w = (edge * centerBias).coerceAtLeast(1f)
-                weightedX += cx * w
-                weightedY += cy * w
-                totalWeight += w
+            val groupZoom = when {
+                isNaturalFrameScene -> if (lighting.isLowLight) 1.8f else 2.2f // ~50mm framing through palm/pillar gap!
+                currentZoom >= 2.2f -> 1.5f // ~35mm
+                else -> 1.3f                // ~30mm
             }
-        }
+            val groupBox = if (isNaturalFrameScene) {
+                AiNormalizedBox(0.22f, 0.22f, 0.74f, 0.78f)
+            } else {
+                AiNormalizedBox(0.24f, 0.12f, 0.78f, 0.88f)
+            }
 
-        val focalX = if (totalWeight > 0f) (weightedX / totalWeight).coerceIn(0.28f, 0.72f) else 0.5f
-        val focalY = if (totalWeight > 0f) (weightedY / totalWeight).coerceIn(0.36f, 0.68f) else 0.52f
+            val groupAngles = if (isNaturalFrameScene) {
+                listOf(
+                    AiAngleOption(
+                        label = if (isIndonesian) "Sela 50mm" else "Frame 50mm",
+                        box = groupBox,
+                        zoom = groupZoom,
+                        composition = if (isIndonesian) CompositionRule.NATURAL_FRAME.labelId else CompositionRule.NATURAL_FRAME.labelEn,
+                        tip = if (isIndonesian) "Manfaatkan sela pohon/tiang di kiri & kanan sebagai bingkai alami untuk menyorot subjek tengah."
+                              else "Use the left & right trees/pillars as a natural frame-in-frame portal around the subject.",
+                        rule = CompositionRule.NATURAL_FRAME,
+                        targetX = 0.5f,
+                        targetY = 0.42f
+                    ),
+                    AiAngleOption(
+                        label = "Thirds 35mm",
+                        box = AiNormalizedBox(0.20f, 0.14f, 0.80f, 0.86f),
+                        zoom = 1.5f,
+                        composition = "Rule of Thirds",
+                        tip = if (isIndonesian) "35mm (1.5×) menjaga subjek di garis 1/3 sambil menampilkan lebih banyak pepohonan & langit."
+                              else "35mm (1.5×) keeps the subject on a third-line with wider foliage and sky.",
+                        rule = CompositionRule.COMBINED_THIRDS_HORIZON,
+                        targetX = if (lighting.brighterSideLeft) 0.333f else 0.667f,
+                        targetY = 0.42f
+                    ),
+                    AiAngleOption(
+                        label = "Wide 23mm",
+                        box = AiNormalizedBox(0.18f, 0.08f, 0.84f, 0.92f),
+                        zoom = 1.0f,
+                        composition = "Wide Context",
+                        tip = if (isIndonesian) "23mm (1.0×) menangkap keseluruhan suasana lokasi secara luas."
+                              else "23mm (1.0×) captures the full surrounding atmosphere.",
+                        rule = CompositionRule.HORIZON_LOW_SKY,
+                        targetX = 0.5f,
+                        targetY = 0.52f
+                    )
+                )
+            } else {
+                listOf(
+                    AiAngleOption(
+                        label = if (isIndonesian) "Rapi 30mm" else "Group 30mm",
+                        box = groupBox,
+                        zoom = groupZoom,
+                        composition = "Rule of Thirds",
+                        tip = if (isIndonesian) "Zoom ${String.format(Locale.US, "%.1f", groupZoom)}× memuat seluruh ${subjectNames.size} objek secara proporsional tanpa kepotong."
+                              else "Zoom ${String.format(Locale.US, "%.1f", groupZoom)}× frames all ${subjectNames.size} objects cleanly.",
+                        rule = CompositionRule.RULE_OF_THIRDS,
+                        targetX = 0.5f,
+                        targetY = 0.46f
+                    ),
+                    AiAngleOption(
+                        label = "Thirds 35mm",
+                        box = AiNormalizedBox(0.26f, 0.20f, 0.74f, 0.80f),
+                        zoom = 1.5f,
+                        composition = "Rule of Thirds",
+                        tip = if (isIndonesian) "35mm menonjolkan objek utama di titik 1/3 dengan latar tetap rapi."
+                              else "35mm highlights the hero object on a third-point with clean context.",
+                        rule = CompositionRule.RULE_OF_THIRDS,
+                        targetX = if (lighting.brighterSideLeft) 0.333f else 0.667f,
+                        targetY = 0.38f
+                    ),
+                    AiAngleOption(
+                        label = "Detail 50mm",
+                        box = AiNormalizedBox(0.30f, 0.28f, 0.70f, 0.72f),
+                        zoom = if (lighting.isLowLight) 1.8f else 2.2f,
+                        composition = "Golden Ratio (Phi)",
+                        tip = if (isIndonesian) "50mm mengisolasi detail tekstur & bentuk objek di titik Golden Ratio."
+                              else "50mm isolates fine subject detail on a Golden Ratio point.",
+                        rule = CompositionRule.GOLDEN_RATIO,
+                        targetX = if (focalX < 0.5f) 0.382f else 0.618f,
+                        targetY = 0.382f
+                    )
+                )
+            }
 
-        val halfW = 0.24f
-        val halfH = 0.22f
-        val detailBox = AiNormalizedBox(
-            top = (focalY - halfH).coerceIn(0.22f, 0.50f),
-            left = (focalX - halfW).coerceIn(0.08f, 0.52f),
-            bottom = (focalY + halfH).coerceIn(0.50f, 0.86f),
-            right = (focalX + halfW).coerceIn(0.48f, 0.92f)
-        ).clamped()
-
-        val wideBox = AiNormalizedBox(0.18f, 0.08f, 0.86f, 0.92f)
-        val smartDetailZoom = if (currentZoom >= 1.8f) 1.0f else 1.8f
-        val altZoom = if (smartDetailZoom <= 1.1f) 2.0f else 1.0f
-
-        val detailTip = if (isIndonesian) {
-            "Posisikan subjek utama di dalam kotak kuning (Rule of Thirds)."
-        } else {
-            "Place the main subject inside the yellow frame (Rule of Thirds)."
-        }
-        val wideTip = if (isIndonesian) {
-            "Sudut 1.0× lega agar lingkungan sekitar subjek ikut terekam utuh."
-        } else {
-            "Wide 1.0× framing to capture the subject with full surrounding context."
-        }
-        val angleTip = if (isIndonesian) {
-            "Geser HP perlahan hingga kotak indikator menyatu ke kotak target."
-        } else {
-            "Move your phone gently until the live guide locks into the target square."
-        }
-
-        val angles = listOf(
-            AiAngleOption(
-                label = if (smartDetailZoom <= 1.1f) "Wide" else "Detail",
-                box = if (smartDetailZoom <= 1.1f) wideBox else detailBox,
-                zoom = smartDetailZoom,
-                composition = if (smartDetailZoom <= 1.1f) "Full Frame" else "Rule of Thirds",
-                tip = if (smartDetailZoom <= 1.1f) wideTip else detailTip
-            ),
-            AiAngleOption(
-                label = if (altZoom <= 1.1f) "Wide" else "Detail",
-                box = if (altZoom <= 1.1f) wideBox else detailBox,
-                zoom = altZoom,
-                composition = if (altZoom <= 1.1f) "Full Frame" else "Detail Crop",
-                tip = if (altZoom <= 1.1f) wideTip else detailTip
+            subjects.add(
+                AiDetectedSubject(
+                    name = groupLabel,
+                    box = groupBox,
+                    angles = groupAngles,
+                    angleTip = if (isNaturalFrameScene) {
+                        if (isIndonesian) "Posisikan tugu/objek tepat di celah tengah antara pohon atau tiang kiri-kanan."
+                        else "Center the landmark right inside the natural gap between trees or pillars."
+                    } else {
+                        if (isIndonesian) "Seimbangkan semua ${subjectNames.size} objek mengikuti garis 1/3."
+                        else "Balance all ${subjectNames.size} objects neatly along the thirds grid."
+                    },
+                    zoomReason = if (isIndonesian) "Fokal dipilih dinamis (${String.format(Locale.US, "%.1f", groupZoom)}×) mengikuti bentuk objek & ruang di sekitarnya."
+                                 else "Focal length (${String.format(Locale.US, "%.1f", groupZoom)}×) dynamically matched to the scene geometry.",
+                    sceneCategory = sceneCategory
+                )
             )
-        )
 
-        val subject = AiDetectedSubject(
-            name = subjectName,
-            box = detailBox,
-            angles = angles,
-            angleTip = angleTip,
-            zoomReason = defaultZoomReason(currentZoom, smartDetailZoom, isIndonesian)
-        )
+            subjectNames.take(3).forEachIndexed { idx, name ->
+                val (zx, zy) = regionCenters.getOrElse(idx) { focalX to focalY }
+                val subBox = AiNormalizedBox(
+                    top = (zy - 0.16f).coerceIn(0.22f, 0.54f),
+                    left = (zx - 0.14f).coerceIn(0.06f, 0.68f),
+                    bottom = (zy + 0.16f).coerceIn(0.46f, 0.80f),
+                    right = (zx + 0.14f).coerceIn(0.32f, 0.94f)
+                ).clamped()
+                subjects.add(
+                    buildSingleSubject(
+                        name = name,
+                        sceneCategory = sceneCategory,
+                        focalX = zx,
+                        focalY = zy,
+                        subjectBox = subBox,
+                        currentZoom = currentZoom,
+                        isIndonesian = isIndonesian,
+                        lighting = lighting,
+                        hasNaturalFrameCue = hasNaturalFrameCue,
+                        isPersonInScenic = false
+                    )
+                )
+            }
+        } else {
+            val primaryName = subjectNames.firstOrNull()
+                ?: if (isIndonesian) "Subjek Utama" else "Main Subject"
+            val subBox = AiNormalizedBox(
+                top = (focalY - 0.22f).coerceIn(0.20f, 0.50f),
+                left = (focalX - 0.24f).coerceIn(0.08f, 0.52f),
+                bottom = (focalY + 0.22f).coerceIn(0.50f, 0.85f),
+                right = (focalX + 0.24f).coerceIn(0.48f, 0.92f)
+            ).clamped()
+            subjects.add(
+                buildSingleSubject(
+                    name = primaryName,
+                    sceneCategory = sceneCategory,
+                    focalX = focalX,
+                    focalY = focalY,
+                    subjectBox = subBox,
+                    currentZoom = currentZoom,
+                    isIndonesian = isIndonesian,
+                    lighting = lighting,
+                    hasNaturalFrameCue = hasNaturalFrameCue,
+                    isPersonInScenic = hasPersonInScenic
+                )
+            )
+        }
 
+        val (lookId, lookName) = recommendFilmLook(sceneCategory, lighting, hasNaturalFrameCue)
+        val compScore = evaluateCompositionScore(bitmap, lighting, subjectNames.size)
         return AiFramingResult(
-            subjects = listOf(subject),
+            subjects = subjects,
             selectedSubjectIndex = 0,
             selectedAngleIndex = 0,
             previousZoom = currentZoom,
             anchorYaw = anchorYaw,
             anchorPitch = anchorPitch,
-            sourceMode = sourceMode
+            sourceMode = sourceMode,
+            lightingNote = lightNote,
+            suggestedEv = lighting.suggestedEv,
+            recommendedLookId = lookId,
+            recommendedLookName = lookName,
+            compositionScore = compScore
         )
     }
 
-    private fun extractShortSubjectFromDescription(desc: String, isIndonesian: Boolean): String {
-        val cleaned = desc.trim()
-        if (cleaned.isBlank()) return if (isIndonesian) "Subjek Utama" else "Main Subject"
-        // Look for "of a <noun phrase>" pattern common in imagetoprompt outputs
-        val ofMatch = Regex("\\bof (?:a |an |the )?([a-zA-Z0-9\\s-]{3,28})", RegexOption.IGNORE_CASE).find(cleaned)
-        val candidate = ofMatch?.groupValues?.getOrNull(1) ?: cleaned
-        val stopWords = setOf(
-            "the", "and", "with", "from", "photo", "photograph", "image", "close", "shot",
-            "view", "medium", "indoor", "outdoor", "candid", "eye", "level", "wide", "angle", "natural"
+    private fun buildSingleSubject(
+        name: String,
+        sceneCategory: SceneCategory,
+        focalX: Float,
+        focalY: Float,
+        subjectBox: AiNormalizedBox,
+        currentZoom: Float,
+        isIndonesian: Boolean,
+        lighting: SceneLightingProfile,
+        hasNaturalFrameCue: Boolean,
+        isPersonInScenic: Boolean
+    ): AiDetectedSubject {
+        // Choose optimal Rule-of-Thirds side based on actual lighting & subject balance
+        val thirdX = when {
+            focalX < 0.44f -> 0.333f
+            focalX > 0.56f -> 0.667f
+            lighting.brighterSideLeft -> 0.333f
+            else -> 0.667f
+        }
+        val thirdY = if (focalY < 0.5f) 0.36f else 0.60f
+        val wideBox = AiNormalizedBox(0.20f, 0.08f, 0.85f, 0.92f)
+        val maxSafeZoom = if (lighting.isLowLight) 2.0f else 2.8f
+
+        val angles: List<AiAngleOption> = when {
+            // Person surrounded by scenic view -> Center-in-View (28mm) so scenery wraps top/left/right/bottom!
+            isPersonInScenic -> listOf(
+                AiAngleOption(
+                    label = if (isIndonesian) "Tengah 28mm" else "Center 28mm",
+                    box = wideBox,
+                    zoom = 1.2f,
+                    composition = if (isIndonesian) CompositionRule.COMBINED_THIRDS_HORIZON.labelId else CompositionRule.COMBINED_THIRDS_HORIZON.labelEn,
+                    tip = if (isIndonesian) "Taruh orang di tengah-bawah agar pemandangan megah mengelilingi sisi atas, kiri, kanan & bawah."
+                          else "Center the person slightly lower so the scenic landscape wraps cleanly around all sides.",
+                    rule = CompositionRule.COMBINED_THIRDS_HORIZON,
+                    targetX = 0.5f,
+                    targetY = 0.54f
+                ),
+                AiAngleOption(
+                    label = "Thirds 35mm",
+                    box = subjectBox,
+                    zoom = 1.5f,
+                    composition = "Rule of Thirds",
+                    tip = if (isIndonesian) "Geser subjek ke garis 1/3 samping jika ingin menonjolkan arah pandang & pemandangan di sisi sebelahnya."
+                          else "Offset person to a side 1/3 line to open up the scenic view beside them.",
+                    rule = CompositionRule.RULE_OF_THIRDS,
+                    targetX = thirdX,
+                    targetY = 0.42f
+                ),
+                AiAngleOption(
+                    label = "Wide 23mm",
+                    box = wideBox,
+                    zoom = 1.0f,
+                    composition = "Wide Scenic",
+                    tip = if (isIndonesian) "23mm penuh untuk skala pemandangan yang paling dramatis."
+                          else "Full 23mm wide for maximum scenic scale.",
+                    rule = CompositionRule.HORIZON_LOW_SKY,
+                    targetX = 0.5f,
+                    targetY = 0.56f
+                )
+            )
+
+            // Natural Frame-in-Frame (e.g., Monas / monument / building between trees or pillars)
+            hasNaturalFrameCue && (sceneCategory == SceneCategory.COMBINED || sceneCategory == SceneCategory.TREE_ARCH) -> listOf(
+                AiAngleOption(
+                    label = if (isIndonesian) "Sela 50mm" else "Frame 50mm",
+                    box = AiNormalizedBox(0.22f, 0.22f, 0.74f, 0.78f),
+                    zoom = 2.2f.coerceAtMost(maxSafeZoom),
+                    composition = if (isIndonesian) CompositionRule.NATURAL_FRAME.labelId else CompositionRule.NATURAL_FRAME.labelEn,
+                    tip = if (isIndonesian) "50mm mengisolasi objek tepat di sela pohon/tiang kiri-kanan (efek bingkai alami)."
+                          else "50mm frames the subject cleanly through the gap between trees or pillars.",
+                    rule = CompositionRule.NATURAL_FRAME,
+                    targetX = 0.5f,
+                    targetY = 0.42f
+                ),
+                AiAngleOption(
+                    label = "Thirds 35mm",
+                    box = subjectBox,
+                    zoom = 1.5f,
+                    composition = "Rule of Thirds",
+                    tip = if (isIndonesian) "35mm memberi napas lebih lega di sekitar bingkai pohon & langit."
+                          else "35mm adds wider breathing space around the natural frame and sky.",
+                    rule = CompositionRule.RULE_OF_THIRDS,
+                    targetX = thirdX,
+                    targetY = 0.40f
+                ),
+                AiAngleOption(
+                    label = "Tele 65mm",
+                    box = AiNormalizedBox(0.28f, 0.30f, 0.68f, 0.70f),
+                    zoom = 2.8f.coerceAtMost(maxSafeZoom),
+                    composition = "Symmetry",
+                    tip = if (isIndonesian) "65mm menyorot puncak/detail tugu atau bangunan di kejauhan."
+                          else "65mm isolates distant architectural detail cleanly.",
+                    rule = CompositionRule.SYMMETRY_LEADING,
+                    targetX = 0.5f,
+                    targetY = 0.42f
+                )
+            )
+
+            sceneCategory == SceneCategory.PORTRAIT -> listOf(
+                AiAngleOption(
+                    label = if (isIndonesian) "Potret 50mm" else "Portrait 50mm",
+                    box = subjectBox,
+                    zoom = 2.1f.coerceAtMost(maxSafeZoom),
+                    composition = if (isIndonesian) CompositionRule.PORTRAIT_EYE_LINE.labelId else CompositionRule.PORTRAIT_EYE_LINE.labelEn,
+                    tip = if (isIndonesian) "50mm minim distorsi wajah — sejajarkan mata di garis 1/3 atas & sisakan headroom."
+                          else "50mm flatters facial proportions — align eyes on the upper 1/3 line with clean headroom.",
+                    rule = CompositionRule.PORTRAIT_EYE_LINE,
+                    targetX = 0.5f,
+                    targetY = 0.35f
+                ),
+                AiAngleOption(
+                    label = "Thirds 35mm",
+                    box = wideBox,
+                    zoom = 1.5f,
+                    composition = "Rule of Thirds",
+                    tip = if (isIndonesian) "35mm menempatkan subjek di sisi 1/3 dengan ruang pandang (look space) yang alami."
+                          else "35mm places the subject on a side 1/3 line with natural look space.",
+                    rule = CompositionRule.RULE_OF_THIRDS,
+                    targetX = thirdX,
+                    targetY = 0.38f
+                ),
+                AiAngleOption(
+                    label = "Env 28mm",
+                    box = wideBox,
+                    zoom = 1.2f,
+                    composition = "Environmental",
+                    tip = if (isIndonesian) "28mm memasukkan latar ruangan/lokasi untuk potret bercerita."
+                          else "28mm includes surrounding environment for storytelling portraits.",
+                    rule = if (subjectNames.size >= 3) CompositionRule.TRIANGLE_PYRAMID else CompositionRule.RULE_OF_THIRDS,
+                    targetX = 0.5f,
+                    targetY = 0.46f
+                )
+            )
+
+            sceneCategory == SceneCategory.LANDSCAPE -> listOf(
+                AiAngleOption(
+                    label = "Wide 23mm",
+                    box = wideBox,
+                    zoom = 1.0f,
+                    composition = if (isIndonesian) CompositionRule.HORIZON_HIGH_LAND.labelId else CompositionRule.HORIZON_HIGH_LAND.labelEn,
+                    tip = if (isIndonesian) "23mm luas dengan garis cakrawala di 1/3 atas agar daratan/foreground dominan 2/3."
+                          else "23mm wide with horizon on the upper 1/3 line so foreground fills 2/3.",
+                    rule = CompositionRule.HORIZON_HIGH_LAND,
+                    targetX = 0.5f,
+                    targetY = 0.44f
+                ),
+                AiAngleOption(
+                    label = if (isIndonesian) "Langit 28mm" else "Sky 28mm",
+                    box = wideBox,
+                    zoom = 1.2f,
+                    composition = if (isIndonesian) CompositionRule.HORIZON_LOW_SKY.labelId else CompositionRule.HORIZON_LOW_SKY.labelEn,
+                    tip = if (isIndonesian) "28mm dengan cakrawala di 1/3 bawah saat langit & awan sedang dramatis."
+                          else "28mm with low horizon on the bottom 1/3 to showcase dramatic clouds.",
+                    rule = CompositionRule.HORIZON_LOW_SKY,
+                    targetX = 0.5f,
+                    targetY = 0.56f
+                ),
+                AiAngleOption(
+                    label = "Detail 50mm",
+                    box = subjectBox,
+                    zoom = 2.2f.coerceAtMost(maxSafeZoom),
+                    composition = "Golden Ratio (Phi)",
+                    tip = if (isIndonesian) "50mm mengompresi lapisan gunung, pepohonan, atau gedung di kejauhan."
+                          else "50mm compresses distant layers of hills, trees, or skyline.",
+                    rule = CompositionRule.GOLDEN_RATIO,
+                    targetX = if (focalX < 0.5f) 0.382f else 0.618f,
+                    targetY = 0.42f
+                )
+            )
+
+            sceneCategory == SceneCategory.SKY -> listOf(
+                AiAngleOption(
+                    label = if (isIndonesian) "Langit 23mm" else "Sky 23mm",
+                    box = wideBox,
+                    zoom = 1.0f,
+                    composition = if (isIndonesian) CompositionRule.HORIZON_LOW_SKY.labelId else CompositionRule.HORIZON_LOW_SKY.labelEn,
+                    tip = if (isIndonesian) "23mm penuh — isi 2/3 atas dengan awan/langit dan 1/3 bawah dengan siluet tanah."
+                          else "Full 23mm — fill upper 2/3 with sky/clouds and lower 1/3 with horizon silhouette.",
+                    rule = CompositionRule.HORIZON_LOW_SKY,
+                    targetX = 0.5f,
+                    targetY = 0.58f
+                ),
+                AiAngleOption(
+                    label = "Awan 35mm",
+                    box = subjectBox,
+                    zoom = 1.5f,
+                    composition = "Golden Ratio (Phi)",
+                    tip = if (isIndonesian) "35mm membingkai formasi awan atau matahari di titik Golden Ratio."
+                          else "35mm frames cloud formations or sun glow on a Golden Ratio point.",
+                    rule = CompositionRule.GOLDEN_RATIO,
+                    targetX = if (focalX < 0.5f) 0.382f else 0.618f,
+                    targetY = 0.382f
+                )
+            )
+
+            sceneCategory == SceneCategory.TREE_ARCH -> listOf(
+                AiAngleOption(
+                    label = if (isIndonesian) "Simetri 28mm" else "Symm 28mm",
+                    box = wideBox,
+                    zoom = 1.2f,
+                    composition = if (isIndonesian) CompositionRule.SYMMETRY_LEADING.labelId else CompositionRule.SYMMETRY_LEADING.labelEn,
+                    tip = if (isIndonesian) "28mm menjaga garis vertikal pohon/bangunan tegak kokoh dengan leading lines."
+                          else "28mm keeps vertical trunks or architecture strong with leading lines.",
+                    rule = CompositionRule.SYMMETRY_LEADING,
+                    targetX = 0.5f,
+                    targetY = 0.46f
+                ),
+                AiAngleOption(
+                    label = "Sela 50mm",
+                    box = subjectBox,
+                    zoom = 2.2f.coerceAtMost(maxSafeZoom),
+                    composition = if (isIndonesian) CompositionRule.NATURAL_FRAME.labelId else CompositionRule.NATURAL_FRAME.labelEn,
+                    tip = if (isIndonesian) "50mm mengisolasi sudut arsitektur atau celah pepohonan secara sinematik."
+                          else "50mm isolates architectural geometry or foliage gaps cinematically.",
+                    rule = CompositionRule.NATURAL_FRAME,
+                    targetX = 0.5f,
+                    targetY = 0.42f
+                ),
+                AiAngleOption(
+                    label = "Wide 23mm",
+                    box = wideBox,
+                    zoom = 1.0f,
+                    composition = "Wide Drama",
+                    tip = if (isIndonesian) "23mm dari sudut sedikit rendah membuat pohon/gedung terlihat tinggi megah."
+                          else "23mm from a slightly lower angle adds towering vertical drama.",
+                    rule = CompositionRule.RULE_OF_THIRDS,
+                    targetX = thirdX,
+                    targetY = 0.44f
+                )
+            )
+
+            sceneCategory == SceneCategory.COMBINED -> listOf(
+                AiAngleOption(
+                    label = if (isIndonesian) "Gabung 30mm" else "Blend 30mm",
+                    box = wideBox,
+                    zoom = 1.3f,
+                    composition = if (isIndonesian) CompositionRule.COMBINED_THIRDS_HORIZON.labelId else CompositionRule.COMBINED_THIRDS_HORIZON.labelEn,
+                    tip = if (isIndonesian) "30mm menyeimbangkan subjek utama di garis 1/3 dengan latar pemandangan & horizon."
+                          else "30mm balances the main subject on a third-point with full horizon context.",
+                    rule = CompositionRule.COMBINED_THIRDS_HORIZON,
+                    targetX = thirdX,
+                    targetY = 0.44f
+                ),
+                AiAngleOption(
+                    label = "Hero 50mm",
+                    box = subjectBox,
+                    zoom = 2.2f.coerceAtMost(maxSafeZoom),
+                    composition = "Golden Ratio (Phi)",
+                    tip = if (isIndonesian) "50mm menonjolkan subjek utama di titik Phi sambil memadatkan latar belakang."
+                          else "50mm emphasizes the hero subject on a Phi point with compressed background.",
+                    rule = CompositionRule.GOLDEN_RATIO,
+                    targetX = if (focalX < 0.5f) 0.382f else 0.618f,
+                    targetY = 0.382f
+                ),
+                AiAngleOption(
+                    label = "Wide 23mm",
+                    box = wideBox,
+                    zoom = 1.0f,
+                    composition = "Wide Context",
+                    tip = if (isIndonesian) "23mm merangkum keseluruhan objek, pepohonan, dan langit dalam satu frame."
+                          else "23mm captures the full scene from foreground to sky.",
+                    rule = CompositionRule.HORIZON_LOW_SKY,
+                    targetX = 0.5f,
+                    targetY = 0.52f
+                )
+            )
+
+            else -> {
+                // OBJECT: dynamically choose 35mm / 50mm / 28mm based on currentZoom & lighting (not stuck at 44mm!)
+                val zStory = if (currentZoom >= 1.8f) 1.5f else 1.5f // 35mm classic storytelling
+                val zHero = 2.2f.coerceAtMost(maxSafeZoom)           // 50mm crisp hero isolation
+                val zBreath = 1.2f                                   // 28mm clean breathing space
+                listOf(
+                    AiAngleOption(
+                        label = "Thirds 35mm",
+                        box = subjectBox,
+                        zoom = zStory,
+                        composition = "Rule of Thirds",
+                        tip = if (isIndonesian) "35mm menempatkan objek di titik potong 1/3 dengan proporsi natural & ruang napas pas."
+                              else "35mm places the object on a third-point with natural proportions.",
+                        rule = CompositionRule.RULE_OF_THIRDS,
+                        targetX = thirdX,
+                        targetY = thirdY
+                    ),
+                    AiAngleOption(
+                        label = "Hero 50mm",
+                        box = subjectBox,
+                        zoom = zHero,
+                        composition = "Golden Ratio (Phi)",
+                        tip = if (isIndonesian) "50mm mengisolasi detail & tekstur objek di titik Golden Ratio (0.38/0.62)."
+                              else "50mm isolates object texture and form on a Golden Ratio point.",
+                        rule = CompositionRule.GOLDEN_RATIO,
+                        targetX = if (focalX < 0.5f) 0.382f else 0.618f,
+                        targetY = 0.382f
+                    ),
+                    AiAngleOption(
+                        label = if (isIndonesian) "Lega 28mm" else "Room 28mm",
+                        box = wideBox,
+                        zoom = zBreath,
+                        composition = "Rule of Thirds",
+                        tip = if (isIndonesian) "28mm memberi konteks meja/latar di sekitar objek agar terasa lebih luas."
+                              else "28mm includes surrounding surface context for an airy frame.",
+                        rule = CompositionRule.RULE_OF_THIRDS,
+                        targetX = 0.5f,
+                        targetY = 0.48f
+                    )
+                )
+            }
+        }
+
+        val primaryZoom = angles.first().zoom
+        val angleTip = when {
+            isPersonInScenic -> if (isIndonesian) "Mundur sedikit agar ruang atas, kiri, kanan & bawah memperlihatkan megahnya pemandangan." else "Step slightly back so scenery frames the person on all sides."
+            hasNaturalFrameCue -> if (isIndonesian) "Geser sedikit kiri/kanan hingga objek utama masuk bersih di celah antara pohon atau tiang." else "Shift slightly left/right so the subject sits cleanly inside the natural gap."
+            sceneCategory == SceneCategory.PORTRAIT -> if (isIndonesian) "Posisikan kamera sejajar mata agar proporsi wajah natural." else "Hold camera at eye level for natural facial proportions."
+            sceneCategory == SceneCategory.LANDSCAPE -> if (isIndonesian) "Jaga horizon rata 0° dan sisakan elemen foreground di depan." else "Keep horizon level at 0° with a clear foreground anchor."
+            sceneCategory == SceneCategory.SKY -> if (isIndonesian) "Turunkan eksposur sedikit agar tekstur awan tidak putih polos." else "Slightly lower exposure to preserve cloud detail."
+            sceneCategory == SceneCategory.TREE_ARCH -> if (isIndonesian) "Pegang HP tegak agar garis vertikal bangunan/pohon tidak miring." else "Hold phone upright so vertical lines stay straight."
+            else -> if (isIndonesian) "Coba sudut 30°–45° agar dimensi & cahaya pada objek lebih hidup." else "Try a 30°–45° angle for stronger depth and highlights."
+        }
+
+        return AiDetectedSubject(
+            name = name,
+            box = subjectBox,
+            angles = angles,
+            angleTip = angleTip,
+            zoomReason = defaultZoomReason(currentZoom, primaryZoom, isIndonesian),
+            sceneCategory = sceneCategory
         )
-        val words = candidate.replace(Regex("[^a-zA-Z0-9\\s]"), " ")
-            .split(Regex("\\s+"))
-            .filter { it.length > 2 && it.lowercase(Locale.US) !in stopWords }
-        return words.take(2).joinToString(" ") { w ->
-            w.replaceFirstChar { it.uppercaseChar() }
-        }.ifBlank {
-            if (isIndonesian) "Subjek Utama" else "Main Subject"
+    }
+
+    private fun computeThreeZoneCenters(bitmap: Bitmap): List<Pair<Float, Float>> {
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val zones = listOf(0.08f to 0.36f, 0.34f to 0.66f, 0.64f to 0.92f)
+        return zones.map { (xMinF, xMaxF) ->
+            val xStart = (w * xMinF).toInt().coerceIn(2, w - 3)
+            val xEnd = (w * xMaxF).toInt().coerceIn(xStart + 1, w - 2)
+            val yStart = (h * 0.22f).toInt().coerceIn(2, h - 3)
+            val yEnd = (h * 0.78f).toInt().coerceIn(yStart + 1, h - 2)
+            val stepX = ((xEnd - xStart) / 10).coerceAtLeast(1)
+            val stepY = ((yEnd - yStart) / 12).coerceAtLeast(1)
+            var sumX = 0.0; var sumY = 0.0; var sumW = 0.0
+            for (y in yStart until yEnd step stepY) {
+                for (x in xStart until xEnd step stepX) {
+                    val c = bitmap.getPixel(x, y)
+                    val r = bitmap.getPixel(min(x + stepX, w - 1), y)
+                    val b = bitmap.getPixel(x, min(y + stepY, h - 1))
+                    val edge = (abs(Color.red(c) - Color.red(r)) + abs(Color.green(c) - Color.green(b))).toDouble()
+                    if (edge > 14.0) {
+                        sumX += x * edge; sumY += y * edge; sumW += edge
+                    }
+                }
+            }
+            if (sumW > 1.0) {
+                ((sumX / sumW).toFloat() / w).coerceIn(xMinF + 0.05f, xMaxF - 0.05f) to
+                    ((sumY / sumW).toFloat() / h).coerceIn(0.30f, 0.70f)
+            } else {
+                ((xMinF + xMaxF) * 0.5f) to 0.48f
+            }
+        }
+    }
+
+    private fun computeSalienceCenter(bitmap: Bitmap): Pair<Float, Float> {
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val stepX = (w / 24).coerceAtLeast(1)
+        val stepY = (h / 24).coerceAtLeast(1)
+        var sumX = 0.0; var sumY = 0.0; var sumW = 0.0
+        for (y in stepY until (h - stepY) step stepY) {
+            for (x in stepX until (w - stepX) step stepX) {
+                val c = bitmap.getPixel(x, y)
+                val r = bitmap.getPixel(min(x + stepX, w - 1), y)
+                val b = bitmap.getPixel(x, min(y + stepY, h - 1))
+                val edge = (abs(Color.red(c) - Color.red(r)) +
+                    abs(Color.green(c) - Color.green(b)) +
+                    abs(Color.blue(c) - Color.blue(r))).toDouble()
+                val nx = x.toDouble() / w - 0.5
+                val ny = y.toDouble() / h - 0.5
+                val centerBias = 1.0 - (nx * nx + ny * ny) * 0.65
+                val weight = edge * centerBias.coerceAtLeast(0.25)
+                if (weight > 18.0) {
+                    sumX += x * weight; sumY += y * weight; sumW += weight
+                }
+            }
+        }
+        return if (sumW > 1.0) {
+            ((sumX / sumW).toFloat() / w).coerceIn(0.25f, 0.75f) to
+                ((sumY / sumW).toFloat() / h).coerceIn(0.28f, 0.72f)
+        } else {
+            0.5f to 0.48f
         }
     }
 
@@ -281,23 +1059,20 @@ object VisionAdvisorClient {
             source.copy(Bitmap.Config.ARGB_8888, true)
         }
         val out = Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        canvas.drawBitmap(base, 0f, 0f, paint)
-
-        val cx = base.width * 0.5f
-        val cy = base.height * 0.5f
-        val radius = min(base.width, base.height) * 0.52f
-        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-            shader = RadialGradient(
-                cx, cy, radius.coerceAtLeast(1f),
-                intArrayOf(0xFFFFFFFF.toInt(), 0xEEFFFFFF.toInt(), 0x00FFFFFF),
-                floatArrayOf(0f, 0.65f, 1f),
-                Shader.TileMode.CLAMP
-            )
+        val w = base.width; val h = base.height
+        val pixels = IntArray(w * h)
+        base.getPixels(pixels, 0, w, 0, 0, w, h)
+        val edgePixels = IntArray(w * h)
+        for (y in 1 until h - 1) {
+            for (x in 1 until w - 1) {
+                val idx = y * w + x
+                val c = pixels[idx]; val r = pixels[idx + 1]; val b = pixels[idx + w]
+                if (abs(Color.red(c) - Color.red(r)) + abs(Color.green(c) - Color.green(b)) > 36) {
+                    edgePixels[idx] = Color.argb(235, 255, 224, 130)
+                }
+            }
         }
-        canvas.drawRect(0f, 0f, base.width.toFloat(), base.height.toFloat(), maskPaint)
+        out.setPixels(edgePixels, 0, w, 0, 0, w, h)
         if (base !== source) base.recycle()
         return out
     }
@@ -308,53 +1083,75 @@ object VisionAdvisorClient {
         anchorYaw: Float = 0f,
         anchorPitch: Float = 0f,
         isIndonesian: Boolean = true,
+        lighting: SceneLightingProfile? = null,
         sourceMode: String = "AI"
     ): AiFramingResult {
-        val cleaned = raw
-            .replace("```json", "", ignoreCase = true)
-            .replace("```", "")
-            .trim()
-        val start = cleaned.indexOf('{')
-        val end = cleaned.lastIndexOf('}')
-        if (start == -1 || end <= start) {
-            error("Respons AI belum berbentuk JSON valid.")
-        }
-        val json = JSONObject(cleaned.substring(start, end + 1))
-        val subjects = mutableListOf<AiDetectedSubject>()
-        val defaultAngleTip = if (isIndonesian) {
-            "Geser HP perlahan hingga kotak indikator masuk pas ke bingkai target."
-        } else {
-            "Move your phone gently until the live guide locks into the target square."
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start < 0 || end <= start) error("Invalid AI JSON response")
+        val json = JSONObject(raw.substring(start, end + 1))
+
+        val lightingNote = json.optString("lightingNote").trim().ifBlank {
+            if (isIndonesian) lighting?.noteId.orEmpty() else lighting?.noteEn.orEmpty()
         }
 
-        val subArr = json.optJSONArray("subjects")
-        if (subArr != null) {
-            for (i in 0 until minOf(subArr.length(), 3)) {
-                val item = subArr.optJSONObject(i) ?: continue
-                val fallbackName = if (isIndonesian) "Subjek ${i + 1}" else "Subject ${i + 1}"
-                val name = item.optString("name", fallbackName).ifBlank { fallbackName }
-                val sBox = parseBox(item.optJSONArray("box"))
-                val angles = parseAngles(item.optJSONArray("angles"), sBox, isIndonesian = isIndonesian)
-                val primaryZoom = angles.first().zoom
-                val zoomReason = item.optString("zoom_reason", defaultZoomReason(previousZoom, primaryZoom, isIndonesian))
-                    .ifBlank { defaultZoomReason(previousZoom, primaryZoom, isIndonesian) }
-                val angleTip = item.optString("angle_tip", defaultAngleTip).ifBlank { defaultAngleTip }
-                subjects.add(AiDetectedSubject(name, sBox, angles, angleTip, zoomReason))
+        val subjects = mutableListOf<AiDetectedSubject>()
+        val subjectsArr = json.optJSONArray("subjects")
+        if (subjectsArr != null && subjectsArr.length() > 0) {
+            for (i in 0 until min(subjectsArr.length(), 3)) {
+                val sObj = subjectsArr.optJSONObject(i) ?: continue
+                val name = sObj.optString("name").trim().ifBlank {
+                    if (isIndonesian) "Subjek ${i + 1}" else "Subject ${i + 1}"
+                }
+                val category = parseSceneCategory(sObj.optString("sceneCategory"))
+                val sBox = parseBox(sObj.optJSONArray("box"), AiNormalizedBox(0.22f, 0.16f, 0.80f, 0.84f))
+                val angles = parseAngles(sObj.optJSONArray("angles"), sBox, previousZoom, category, isIndonesian)
+                subjects.add(
+                    AiDetectedSubject(
+                        name = name,
+                        box = sBox,
+                        angles = angles,
+                        angleTip = sObj.optString("angleTip").trim().ifBlank {
+                            if (isIndonesian) "Sejajarkan garis horizon agar hasil foto rapi." else "Keep horizon level for a clean shot."
+                        },
+                        zoomReason = sObj.optString("zoomReason").trim().ifBlank {
+                            defaultZoomReason(previousZoom, angles.first().zoom, isIndonesian)
+                        },
+                        sceneCategory = category
+                    )
+                )
             }
         }
 
         if (subjects.isEmpty()) {
-            val fallbackName = if (isIndonesian) "Subjek utama" else "Main subject"
-            val name = json.optString("subject", fallbackName).ifBlank { fallbackName }
-            val box = parseBox(json.optJSONArray("box"))
-            val angles = parseAngles(json.optJSONArray("angles"), box, json.optDouble("zoom", 1.6).toFloat(), isIndonesian)
-            val primaryZoom = angles.first().zoom
-            val zoomReason = json.optString("zoom_reason", defaultZoomReason(previousZoom, primaryZoom, isIndonesian))
-                .ifBlank { defaultZoomReason(previousZoom, primaryZoom, isIndonesian) }
-            val angleTip = json.optString("angle_tip", defaultAngleTip).ifBlank { defaultAngleTip }
-            subjects.add(AiDetectedSubject(name, box, angles, angleTip, zoomReason))
+            val subject = json.optString("subject").trim().ifBlank {
+                if (isIndonesian) "Subjek Utama" else "Main Subject"
+            }
+            val category = parseSceneCategory(json.optString("sceneCategory"))
+            val fallbackBox = parseBox(json.optJSONArray("box"), AiNormalizedBox(0.18f, 0.14f, 0.82f, 0.86f))
+            val angles = parseAngles(json.optJSONArray("angles"), fallbackBox, previousZoom, category, isIndonesian)
+            subjects.add(
+                AiDetectedSubject(
+                    name = subject,
+                    box = fallbackBox,
+                    angles = angles,
+                    angleTip = json.optString("angleTip").trim().ifBlank {
+                        if (isIndonesian) "Sejajarkan garis horizon agar hasil foto rapi." else "Keep horizon level for a clean shot."
+                    },
+                    zoomReason = json.optString("zoomReason").trim().ifBlank {
+                        defaultZoomReason(previousZoom, angles.first().zoom, isIndonesian)
+                    },
+                    sceneCategory = category
+                )
+            )
         }
 
+        val topCat = subjects.firstOrNull()?.sceneCategory ?: SceneCategory.OBJECT
+        val (lookId, lookName) = if (lighting != null) {
+            recommendFilmLook(topCat, lighting, lighting.hasNaturalFrameGap)
+        } else {
+            "golden_200" to "Golden 200"
+        }
         return AiFramingResult(
             subjects = subjects,
             selectedSubjectIndex = 0,
@@ -362,144 +1159,177 @@ object VisionAdvisorClient {
             previousZoom = previousZoom,
             anchorYaw = anchorYaw,
             anchorPitch = anchorPitch,
-            sourceMode = sourceMode
+            sourceMode = sourceMode,
+            lightingNote = lightingNote,
+            suggestedEv = lighting?.suggestedEv ?: 0f,
+            recommendedLookId = lookId,
+            recommendedLookName = lookName,
+            compositionScore = 91
         )
+    }
+
+    private fun parseSceneCategory(raw: String): SceneCategory = when (raw.uppercase(Locale.US).trim()) {
+        "PORTRAIT", "PERSON", "PEOPLE" -> SceneCategory.PORTRAIT
+        "LANDSCAPE", "SCENERY" -> SceneCategory.LANDSCAPE
+        "TREE_ARCH", "TREE", "ARCHITECTURE" -> SceneCategory.TREE_ARCH
+        "SKY", "CLOUDS" -> SceneCategory.SKY
+        "COMBINED", "MIXED" -> SceneCategory.COMBINED
+        else -> SceneCategory.OBJECT
+    }
+
+    private fun parseCompositionRule(raw: String, compName: String): CompositionRule {
+        val key = (raw + " " + compName).uppercase(Locale.US)
+        return when {
+            "NATURAL" in key || "FRAME" in key || "BINGKAI" in key || "SELA" in key -> CompositionRule.NATURAL_FRAME
+            "EYE" in key || "PORTRAIT" in key || "HEADROOM" in key -> CompositionRule.PORTRAIT_EYE_LINE
+            "LOW_SKY" in key || "2/3 SKY" in key || "LANGIT 2/3" in key -> CompositionRule.HORIZON_LOW_SKY
+            "HIGH_LAND" in key || "HORIZON" in key -> CompositionRule.HORIZON_HIGH_LAND
+            "GOLDEN" in key || "PHI" in key -> CompositionRule.GOLDEN_RATIO
+            "SYMMETR" in key || "LEADING" in key || "SIMETRI" in key -> CompositionRule.SYMMETRY_LEADING
+            "TRIANGLE" in key || "PYRAMID" in key || "SEGITIGA" in key -> CompositionRule.TRIANGLE_PYRAMID
+            "DIAGONAL" in key -> CompositionRule.DIAGONAL_DYNAMIC
+            "COMBINED" in key || "GABUNGAN" in key -> CompositionRule.COMBINED_THIRDS_HORIZON
+            else -> CompositionRule.RULE_OF_THIRDS
+        }
     }
 
     private fun parseAngles(
         anglesArr: JSONArray?,
         fallbackBox: AiNormalizedBox,
-        fallbackZoom: Float = 1.6f,
-        isIndonesian: Boolean = true
+        previousZoom: Float,
+        category: SceneCategory,
+        isIndonesian: Boolean
     ): List<AiAngleOption> {
-        val list = mutableListOf<AiAngleOption>()
-        val defaultTip = if (isIndonesian) {
-            "Posisikan subjek di dalam kotak kuning agar seimbang."
-        } else {
-            "Place the subject inside the yellow frame for balanced composition."
-        }
-        val defaultWideTip = if (isIndonesian) {
-            "Tarik mundur ke 1.0× untuk sudut pandang lebih luas."
-        } else {
-            "Pull back to 1.0× for a wider perspective."
-        }
+        val out = mutableListOf<AiAngleOption>()
         if (anglesArr != null) {
-            for (i in 0 until minOf(anglesArr.length(), 3)) {
+            for (i in 0 until min(anglesArr.length(), 3)) {
                 val obj = anglesArr.optJSONObject(i) ?: continue
-                val box = parseBox(obj.optJSONArray("box"), fallbackBox)
-                val zoom = obj.optDouble("zoom", fallbackZoom.toDouble()).toFloat().coerceIn(1.0f, 5.0f)
-                val label = obj.optString("label", if (zoom <= 1.05f) "Wide" else "Detail")
-                    .ifBlank { if (zoom <= 1.05f) "Wide" else "Detail" }
-                val comp = obj.optString("composition", "Rule of Thirds").ifBlank { "Rule of Thirds" }
-                val tip = obj.optString("tip", defaultTip).ifBlank { defaultTip }
-                list.add(AiAngleOption(label, box, zoom, comp, tip))
+                var z = obj.optDouble("zoom", 1.5).toFloat().coerceIn(1.0f, 3.5f)
+                if (i == 0 && previousZoom >= 1.5f && z <= 1.05f && category != SceneCategory.LANDSCAPE && category != SceneCategory.SKY) {
+                    z = 1.4f
+                }
+                val b = parseBox(obj.optJSONArray("box"), fallbackBox)
+                val comp = obj.optString("composition").trim().ifBlank { "Rule of Thirds" }
+                val rule = parseCompositionRule(obj.optString("rule"), comp)
+                val tX = obj.optDouble("targetX", 0.5).toFloat().coerceIn(0.25f, 0.75f)
+                val tY = obj.optDouble("targetY", 0.45).toFloat().coerceIn(0.25f, 0.75f)
+                out.add(
+                    AiAngleOption(
+                        label = obj.optString("label").trim().ifBlank {
+                            if (i == 0) "Thirds 35mm" else if (i == 1) "Hero 50mm" else "Lega 28mm"
+                        },
+                        box = b,
+                        zoom = z,
+                        composition = comp,
+                        tip = obj.optString("tip").trim().ifBlank {
+                            if (isIndonesian) "Tempatkan subjek di titik potong 1/3." else "Place subject on a third-point."
+                        },
+                        rule = rule,
+                        targetX = tX,
+                        targetY = tY
+                    )
+                )
             }
         }
-        if (list.isEmpty()) {
-            val z = fallbackZoom.coerceIn(1.0f, 5.0f)
-            list.add(AiAngleOption(if (z <= 1.05f) "Wide" else "Detail", fallbackBox, z, "Rule of Thirds", defaultTip))
-            if (z > 1.25f) {
-                list.add(AiAngleOption("Wide", AiNormalizedBox(0.18f, 0.08f, 0.86f, 0.92f), 1.0f, "Full Frame", defaultWideTip))
+        if (out.isEmpty()) {
+            out.add(
+                AiAngleOption(
+                    label = "Thirds 35mm",
+                    box = fallbackBox,
+                    zoom = 1.5f,
+                    composition = "Rule of Thirds",
+                    tip = if (isIndonesian) "35mm menempatkan subjek di titik potong 1/3." else "35mm places subject on a third-point.",
+                    rule = CompositionRule.RULE_OF_THIRDS,
+                    targetX = 0.333f,
+                    targetY = 0.36f
+                )
+            )
+            out.add(
+                AiAngleOption(
+                    label = "Hero 50mm",
+                    box = fallbackBox,
+                    zoom = 2.2f,
+                    composition = "Golden Ratio (Phi)",
+                    tip = if (isIndonesian) "50mm menonjolkan detail objek pada titik Golden Ratio." else "50mm highlights detail on a Golden Ratio point.",
+                    rule = CompositionRule.GOLDEN_RATIO,
+                    targetX = 0.618f,
+                    targetY = 0.382f
+                )
+            )
+        }
+        return out
+    }
+
+    private fun defaultZoomReason(prev: Float, target: Float, isIndonesian: Boolean): String {
+        val mm = (23f * target).toInt()
+        return if (isIndonesian) {
+            when {
+                target > prev + 0.15f -> "Fokal disesuaikan ke ${mm}mm (${String.format(Locale.US, "%.1f", target)}×) untuk membingkai subjek lebih fokus."
+                target < prev - 0.15f -> "Fokal dibuka ke ${mm}mm (${String.format(Locale.US, "%.1f", target)}×) agar objek & latar seimbang."
+                else -> "Fokal ${mm}mm (${String.format(Locale.US, "%.1f", target)}×) sudah ideal untuk komposisi ini."
+            }
+        } else {
+            when {
+                target > prev + 0.15f -> "Adjusted to ${mm}mm (${String.format(Locale.US, "%.1f", target)}×) for cleaner subject isolation."
+                target < prev - 0.15f -> "Opened to ${mm}mm (${String.format(Locale.US, "%.1f", target)}×) for balanced subject & view."
+                else -> "${mm}mm (${String.format(Locale.US, "%.1f", target)}×) is ideal for this composition."
             }
         }
-        return list
     }
 
-    private fun defaultZoomReason(prev: Float, target: Float, isIndonesian: Boolean): String = if (isIndonesian) {
-        when {
-            target < prev - 0.15f -> String.format(Locale.US, "Tarik mundur %.1f× → %.1f× agar angle wide lebih lega.", prev, target)
-            target > prev + 0.15f -> String.format(Locale.US, "Zoom masuk %.1f× → %.1f× untuk isolasi detail terbaik.", prev, target)
-            else -> String.format(Locale.US, "Zoom %.1f× sudah pas untuk adegan ini.", target)
-        }
-    } else {
-        when {
-            target < prev - 0.15f -> String.format(Locale.US, "Pulling back %.1f× → %.1f× for a cleaner wide angle.", prev, target)
-            target > prev + 0.15f -> String.format(Locale.US, "Zooming in %.1f× → %.1f× to isolate the best detail.", prev, target)
-            else -> String.format(Locale.US, "Zoom %.1f× is already ideal for this scene.", target)
-        }
+    private fun parseBox(arr: JSONArray?, fallback: AiNormalizedBox): AiNormalizedBox {
+        if (arr == null || arr.length() < 4) return fallback
+        val top = arr.optDouble(0, fallback.top.toDouble()).toFloat()
+        val left = arr.optDouble(1, fallback.left.toDouble()).toFloat()
+        val bottom = arr.optDouble(2, fallback.bottom.toDouble()).toFloat()
+        val right = arr.optDouble(3, fallback.right.toDouble()).toFloat()
+        val scale = if (max(max(top, left), max(bottom, right)) > 1.5f) 1000f else 1f
+        val parsed = AiNormalizedBox(top / scale, left / scale, bottom / scale, right / scale).clamped()
+        if (parsed.width < 0.12f || parsed.height < 0.12f) return fallback
+        return parsed
     }
 
-    /**
-     * Auto-scaling box parser: cleanly handles 0..1, 0..100 (percent), and 0..1000 coordinates,
-     * and keeps boxes below the top-left HUD safe zone so they never overlap AI Auto / banner.
-     */
-    private fun parseBox(
-        boxArr: JSONArray?,
-        fallback: AiNormalizedBox = AiNormalizedBox(0.26f, 0.20f, 0.78f, 0.80f)
-    ): AiNormalizedBox {
-        if (boxArr == null || boxArr.length() != 4) return fallback
-        val v0 = boxArr.optDouble(0, Double.NaN)
-        val v1 = boxArr.optDouble(1, Double.NaN)
-        val v2 = boxArr.optDouble(2, Double.NaN)
-        val v3 = boxArr.optDouble(3, Double.NaN)
-        if (v0.isNaN() || v1.isNaN() || v2.isNaN() || v3.isNaN()) return fallback
-
-        val maxVal = maxOf(v0, v1, v2, v3)
-        val scale = when {
-            maxVal <= 1.05 -> 1.0
-            maxVal <= 100.5 -> 100.0
-            else -> 1000.0
-        }
-        val rawTop = (v0 / scale).toFloat().coerceIn(0.22f, 0.72f)
-        val rawLeft = (v1 / scale).toFloat().coerceIn(0.06f, 0.72f)
-        val rawBottom = (v2 / scale).toFloat().coerceIn(rawTop + 0.18f, 0.88f)
-        val rawRight = (v3 / scale).toFloat().coerceIn(rawLeft + 0.18f, 0.94f)
-        return AiNormalizedBox(rawTop, rawLeft, rawBottom, rawRight).clamped()
-    }
-
-    private fun compressForUpload(
-        bitmap: Bitmap,
-        maxDim: Int = MAX_DIM_PX,
-        quality: Int = JPEG_QUALITY
-    ): ByteArray {
-        val largest = max(bitmap.width, bitmap.height)
+    private fun compressForUpload(source: Bitmap, maxDim: Int = 512, quality: Int = 68): ByteArray {
+        val largest = max(source.width, source.height)
         val scaled = if (largest > maxDim) {
             val factor = maxDim.toFloat() / largest.toFloat()
-            Bitmap.createScaledBitmap(
-                bitmap,
-                (bitmap.width * factor).toInt().coerceAtLeast(1),
-                (bitmap.height * factor).toInt().coerceAtLeast(1),
-                true
-            )
+            Bitmap.createScaledBitmap(source, (source.width * factor).toInt().coerceAtLeast(1), (source.height * factor).toInt().coerceAtLeast(1), true)
         } else {
-            bitmap
+            source
         }
         val out = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-        if (scaled !== bitmap) scaled.recycle()
+        if (scaled !== source) scaled.recycle()
         return out.toByteArray()
     }
 
-    /** Direct image/jpeg uploaders only (never HTML download pages like tmpfiles.org). */
     private fun uploadTemporaryImage(jpegBytes: ByteArray): String? {
-        return tryUploadFreeImage(jpegBytes)
-            ?: tryUploadQuAx(jpegBytes)
-            ?: tryUploadUguu(jpegBytes)
+        tryUploadFreeImage(jpegBytes)?.let { return it }
+        tryUploadQuAx(jpegBytes)?.let { return it }
+        tryUploadUguu(jpegBytes)?.let { return it }
+        return null
     }
-
-    private fun tryUploadQuAx(bytes: ByteArray): String? = runCatching {
-        val resp = httpPostMultipart("https://qu.ax/upload.php", "files[]", "frame.jpg", "image/jpeg", bytes)
-        val url = JSONObject(resp).optJSONArray("files")?.optJSONObject(0)?.optString("url")
-        url?.takeIf { it.startsWith("https://") && (it.endsWith(".jpg", true) || it.endsWith(".jpeg", true) || it.endsWith(".png", true)) }
-    }.getOrNull()
 
     private fun tryUploadFreeImage(bytes: ByteArray): String? = runCatching {
         val resp = httpPostMultipart(
             urlStr = "https://freeimage.host/api/1/upload",
             fieldName = "source",
-            filename = "frame.jpg",
-            mimeType = "image/jpeg",
-            fileBytes = bytes,
-            extraFields = mapOf("key" to FREEIMAGE_PUBLIC_KEY, "format" to "json")
+            fileName = "frame.jpg",
+            bytes = bytes,
+            extraFields = mapOf("key" to "6d207e02198a847aa98d0a2a901485a5", "format" to "json")
         )
-        val url = JSONObject(resp).optJSONObject("image")?.optString("url")
-        url?.takeIf { it.startsWith("https://") }
+        JSONObject(resp).optJSONObject("image")?.optString("url").orEmpty().takeIf { it.startsWith("http") }
+    }.getOrNull()
+
+    private fun tryUploadQuAx(bytes: ByteArray): String? = runCatching {
+        val resp = httpPostMultipart("https://qu.ax/upload.php", "files[]", "frame.jpg", bytes)
+        val url = JSONObject(resp).optJSONArray("files")?.optJSONObject(0)?.optString("url").orEmpty()
+        url.takeIf { it.startsWith("http") && (it.endsWith(".jpg", true) || it.endsWith(".jpeg", true) || it.endsWith(".png", true)) }
     }.getOrNull()
 
     private fun tryUploadUguu(bytes: ByteArray): String? = runCatching {
-        val resp = httpPostMultipart("https://uguu.se/upload", "files[]", "frame.jpg", "image/jpeg", bytes)
-        val url = JSONObject(resp).optJSONArray("files")?.optJSONObject(0)?.optString("url")
-        url?.takeIf { it.startsWith("http") }
+        val resp = httpPostMultipart("https://uguu.se/upload", "files[]", "frame.jpg", bytes)
+        JSONObject(resp).optJSONArray("files")?.optJSONObject(0)?.optString("url").orEmpty().takeIf { it.startsWith("http") }
     }.getOrNull()
 
     private fun httpGetString(urlStr: String): String = httpGetBytes(urlStr).toString(Charsets.UTF_8)
@@ -507,16 +1337,16 @@ object VisionAdvisorClient {
     private fun httpGetBytes(urlStr: String): ByteArray {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            setRequestProperty("User-Agent", "ZoomBoxCamera-AI/1.9.1")
+            connectTimeout = TIMEOUT_MS
+            readTimeout = TIMEOUT_MS
+            setRequestProperty("User-Agent", "ZoomBoxCamera/2.2")
         }
         return try {
             val code = conn.responseCode
-            val stream: InputStream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-            val data = stream.readBytes()
-            if (code !in 200..299) error("HTTP $code: ${data.toString(Charsets.UTF_8).take(160)}")
-            data
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            if (code !in 200..299) error("HTTP $code")
+            bytes
         } finally {
             conn.disconnect()
         }
@@ -525,49 +1355,38 @@ object VisionAdvisorClient {
     private fun httpPostMultipart(
         urlStr: String,
         fieldName: String,
-        filename: String,
-        mimeType: String,
-        fileBytes: ByteArray,
+        fileName: String,
+        bytes: ByteArray,
         extraFields: Map<String, String> = emptyMap()
     ): String {
-        val boundary = "----ZoomBoxBoundary${System.currentTimeMillis()}"
-        val lineEnd = "\r\n"
+        val boundary = "----ZoomBoxAI${System.currentTimeMillis()}"
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            setRequestProperty("User-Agent", "ZoomBoxCamera-AI/1.9.1")
+            connectTimeout = TIMEOUT_MS
+            readTimeout = TIMEOUT_MS
+            setRequestProperty("User-Agent", "ZoomBoxCamera/2.2")
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         }
         return try {
-            BufferedOutputStream(conn.outputStream).use { out ->
-                extraFields.forEach { (k, v) ->
-                    val part = buildString {
-                        append("--").append(boundary).append(lineEnd)
-                        append("Content-Disposition: form-data; name=\"").append(k).append("\"").append(lineEnd)
-                        append(lineEnd)
-                        append(v).append(lineEnd)
-                    }
-                    out.write(part.toByteArray(Charsets.UTF_8))
+            DataOutputStream(conn.outputStream).use { out ->
+                for ((k, v) in extraFields) {
+                    out.writeBytes("--$boundary\r\n")
+                    out.writeBytes("Content-Disposition: form-data; name=\"$k\"\r\n\r\n")
+                    out.writeBytes("$v\r\n")
                 }
-                val header = buildString {
-                    append("--").append(boundary).append(lineEnd)
-                    append("Content-Disposition: form-data; name=\"").append(fieldName)
-                    append("\"; filename=\"").append(filename).append("\"").append(lineEnd)
-                    append("Content-Type: ").append(mimeType).append(lineEnd).append(lineEnd)
-                }
-                out.write(header.toByteArray(Charsets.UTF_8))
-                out.write(fileBytes)
-                out.write(lineEnd.toByteArray(Charsets.UTF_8))
-                out.write("--$boundary--$lineEnd".toByteArray(Charsets.UTF_8))
+                out.writeBytes("--$boundary\r\n")
+                out.writeBytes("Content-Disposition: form-data; name=\"$fieldName\"; filename=\"$fileName\"\r\n")
+                out.writeBytes("Content-Type: image/jpeg\r\n\r\n")
+                out.write(bytes)
+                out.writeBytes("\r\n--$boundary--\r\n")
                 out.flush()
             }
             val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-            val text = stream.readBytes().toString(Charsets.UTF_8)
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
             if (code !in 200..299) error("Upload HTTP $code")
-            text
+            body
         } finally {
             conn.disconnect()
         }

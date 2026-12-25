@@ -4,7 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.ui.geometry.Offset
 
 /**
- * Interactive 4-stage Kapi-inspired AI camera flow adapted to Zoom Box's square theme.
+ * Interactive 4-stage Kapi/GudoCam/Framed-inspired AI camera flow.
  */
 enum class AiFlowStage {
     IDLE,
@@ -12,6 +12,34 @@ enum class AiFlowStage {
     SELECT_SUBJECT,
     ALIGN_CAMERA,
     LOCKED
+}
+
+/**
+ * Real-world scene categories for automatic photographer composition adaptation.
+ */
+enum class SceneCategory(val labelId: String, val labelEn: String) {
+    OBJECT("Objek", "Object"),
+    PORTRAIT("Orang / Potret", "Portrait"),
+    LANDSCAPE("Pemandangan", "Landscape"),
+    TREE_ARCH("Pohon / Arsitektur", "Tree / Architecture"),
+    SKY("Langit / Awan", "Sky / Clouds"),
+    COMBINED("Gabungan", "Combined Scene")
+}
+
+/**
+ * 10 Professional photography composition rules (GudoCam + Framed catalog) with dedicated guides.
+ */
+enum class CompositionRule(val labelId: String, val labelEn: String) {
+    RULE_OF_THIRDS("Rule of Thirds", "Rule of Thirds"),
+    GOLDEN_RATIO("Golden Ratio (Phi)", "Golden Ratio (Phi)"),
+    HORIZON_LOW_SKY("Langit 2/3 • Horizon Bawah", "2/3 Sky • Low Horizon"),
+    HORIZON_HIGH_LAND("Latar 2/3 • Horizon Atas", "2/3 Land • High Horizon"),
+    PORTRAIT_EYE_LINE("Garis Mata 1/3 + Headroom", "Upper-Third Eye Line"),
+    SYMMETRY_LEADING("Simetri & Leading Lines", "Symmetry & Leading Lines"),
+    COMBINED_THIRDS_HORIZON("Gabungan Thirds + Horizon", "Combined Thirds + Horizon"),
+    NATURAL_FRAME("Bingkai Alami (Sela)", "Natural Frame-in-Frame"),
+    TRIANGLE_PYRAMID("Segitiga / Piramida", "Triangle / Pyramid"),
+    DIAGONAL_DYNAMIC("Diagonal Dinamis", "Dynamic Diagonal")
 }
 
 /**
@@ -38,30 +66,33 @@ data class AiNormalizedBox(
 }
 
 /**
- * One curated framing angle discovered by Vision AI (e.g., "Detail 2.4×" or "Wide 1.0×").
+ * One curated photographer framing angle (e.g. "Sela 50mm", "Thirds 35mm", "Wide 23mm").
  */
 data class AiAngleOption(
     val label: String,
     val box: AiNormalizedBox,
     val zoom: Float,
     val composition: String,
-    val tip: String
+    val tip: String,
+    val rule: CompositionRule = CompositionRule.RULE_OF_THIRDS,
+    val targetX: Float = 0.5f,
+    val targetY: Float = 0.5f
 )
 
 /**
- * A selectable object detected in the viewfinder (Stage 1: "Mau foto kipas atau speaker?").
+ * A selectable object/scene detected in the viewfinder.
  */
 data class AiDetectedSubject(
     val name: String,
     val box: AiNormalizedBox,
     val angles: List<AiAngleOption>,
     val angleTip: String,
-    val zoomReason: String
+    val zoomReason: String,
+    val sceneCategory: SceneCategory = SceneCategory.OBJECT
 )
 
 /**
- * Result returned by the Vision AI Interactive Subject & Angle Hunter
- * (or its Backup AI / On-Device Offline fallback engine).
+ * Result returned by the v3.0 AI Director Pro Engine (Zoom + Composition + Exposure EV + Film Look + Score).
  */
 data class AiFramingResult(
     val subjects: List<AiDetectedSubject>,
@@ -70,12 +101,18 @@ data class AiFramingResult(
     val previousZoom: Float = 1.0f,
     val anchorYaw: Float = 0f,
     val anchorPitch: Float = 0f,
-    val sourceMode: String = "AI"
+    val sourceMode: String = "AI",
+    val lightingNote: String = "",
+    val suggestedEv: Float = 0f,
+    val recommendedLookId: String = "normal",
+    val recommendedLookName: String = "Standard",
+    val compositionScore: Int = 88
 ) {
     val activeSubject: AiDetectedSubject
         get() = subjects.getOrElse(selectedSubjectIndex) { subjects.first() }
 
     val subject: String get() = activeSubject.name
+    val sceneCategory: SceneCategory get() = activeSubject.sceneCategory
     val angles: List<AiAngleOption> get() = activeSubject.angles
     val activeAngle: AiAngleOption
         get() = angles.getOrElse(selectedAngleIndex) { angles.first() }
@@ -83,6 +120,7 @@ data class AiFramingResult(
     val box: AiNormalizedBox get() = activeAngle.box
     val suggestedZoom: Float get() = activeAngle.zoom
     val composition: String get() = activeAngle.composition
+    val rule: CompositionRule get() = activeAngle.rule
     val tip: String get() = activeAngle.tip
     val angleTip: String get() = activeSubject.angleTip
     val zoomReason: String get() = activeSubject.zoomReason
@@ -98,14 +136,14 @@ data class AiFramingUiState(
     val showInfoDialog: Boolean = false,
     val showBoxOverlay: Boolean = true,
     val autoZoomEnabled: Boolean = true,
-    val soundFxEnabled: Boolean = true
+    val soundFxEnabled: Boolean = true,
+    val successToast: String? = null
 ) {
     val isLoading: Boolean get() = stage == AiFlowStage.SCANNING
 }
 
 /**
  * Device 3-axis orientation reading for the live horizon & interactive square alignment.
- * Includes `hasSensor` and `sensorSource` so devices without gyro/accel degrade cleanly.
  */
 data class LevelState(
     val yawDegrees: Float = 0f,

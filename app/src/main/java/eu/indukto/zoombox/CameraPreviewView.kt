@@ -323,7 +323,9 @@ fun CameraPreviewView(
             glMounted = true
         }
     }
-    val activeSurfaceProvider = if (useFilteredPreview) {
+    var forceStockFallback by remember { mutableStateOf(false) }
+    val effectiveFiltered = useFilteredPreview && !forceStockFallback
+    val activeSurfaceProvider = if (effectiveFiltered) {
         lutPreviewView.surfaceProvider
     } else {
         normalPreviewView.surfaceProvider
@@ -334,12 +336,17 @@ fun CameraPreviewView(
     // leaves the incoming surface blank, and a frozen scene reads far better
     // than a black screen.
     var routeCover by remember { mutableStateOf<ImageBitmap?>(null) }
+    var glFirstFrameArrived by remember { mutableStateOf(false) }
+    var glRebindAttempted by remember { mutableStateOf(false) }
     DisposableEffect(lutPreviewView) {
-        lutPreviewView.onFirstFrame = { routeCover = null }
+        lutPreviewView.onFirstFrame = {
+            glFirstFrameArrived = true
+            glRebindAttempted = false
+            routeCover = null
+        }
         onDispose { lutPreviewView.onFirstFrame = null }
     }
-    // Safety net: the first-frame callback is best-effort (a context loss right
-    // after the swap would skip it), so the still frame can never stay up.
+    // Safety net: drop still cover so it never sticks permanently.
     LaunchedEffect(routeCover) {
         if (routeCover != null) {
             delay(GL_COVER_TIMEOUT_MS)
@@ -616,7 +623,7 @@ fun CameraPreviewView(
         // `useFilteredPreview` here is the route this bind actually used, so a
         // route flip that landed while the bind was in flight is picked up by
         // the swap effect as a mismatch instead of being silently lost.
-        if (didBind) boundRouteFiltered = useFilteredPreview
+        if (didBind) boundRouteFiltered = effectiveFiltered
     }
 
     // ── Look route swap (fallback only) ──
@@ -631,11 +638,45 @@ fun CameraPreviewView(
     // (PreviewView natively, LutPreviewView via flushPendingSurfaceRequest),
     // so an early swap cannot leave the new view waiting on a request nobody
     // answers.
-    LaunchedEffect(useFilteredPreview, camera) {
+    // 2-tier Blackscreen Watchdog for GL LUT preview (OEM Camera2 HAL & GPU resilience):
+    // Tier 1 (900ms): force clean CameraX rebind if in-place surface swap delivered 0 frames.
+    // Tier 2 (+1100ms): seamlessly fall back to stock PreviewView so viewfinder NEVER stays black.
+    // Reset GL frame readiness whenever lens/front/filter route changes so watchdog catches every blackscreen
+    LaunchedEffect(isFrontCamera, selectedLensRole, activeLut, effectiveFiltered) {
+        if (effectiveFiltered) {
+            glFirstFrameArrived = false
+            glRebindAttempted = false
+            lutPreviewView.armFirstFrame()
+        }
+    }
+    LaunchedEffect(boundRouteFiltered, glFirstFrameArrived, glRebindAttempted, forceStockFallback, activeLut, isFrontCamera) {
+        if (boundRouteFiltered == true && !glFirstFrameArrived && !forceStockFallback) {
+            delay(if (!glRebindAttempted) 600L else 700L)
+            if (boundRouteFiltered == true && !glFirstFrameArrived) {
+                if (!glRebindAttempted) {
+                    glRebindAttempted = true
+                    lutPreviewView.armFirstFrame()
+                    resumeRebindTick++
+                } else {
+                    Log.w("CameraPreviewView", "GL LUT preview yielded 0 frames; falling back to stock PreviewView")
+                    forceStockFallback = true
+                    boundRouteFiltered = false
+                    routeCover = null
+                    resumeRebindTick++
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(effectiveFiltered, camera) {
         camera ?: return@LaunchedEffect
         val bound = boundRouteFiltered ?: return@LaunchedEffect
-        val wanted = useFilteredPreview
+        val wanted = effectiveFiltered
         if (bound == wanted) return@LaunchedEffect
+        if (wanted) {
+            glFirstFrameArrived = false
+            glRebindAttempted = false
+        }
         // The incoming surface has no picture until CameraX finishes the
         // rebuild, so hold the outgoing route's last frame over the viewfinder
         // for that window: a still of the scene reads as a stutter, black
@@ -761,7 +802,7 @@ fun CameraPreviewView(
 
     // Mirror the front-camera preview horizontally to match the stock
     // PreviewView behavior (selfie mirror).
-    LaunchedEffect(isFrontCamera) {
+    LaunchedEffect(isFrontCamera, camera, effectiveFiltered) {
         lutPreviewView.setFlipH(isFrontCamera)
     }
 

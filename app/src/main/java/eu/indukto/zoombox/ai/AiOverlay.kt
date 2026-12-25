@@ -11,21 +11,24 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Image
@@ -60,18 +63,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import eu.indukto.zoombox.R
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import eu.indukto.zoombox.R
 import eu.indukto.zoombox.liquidGlassRim
 import eu.indukto.zoombox.ui.theme.FilmDarkColorScheme
 import eu.indukto.zoombox.ui.theme.LocalUiStyle
@@ -260,10 +264,136 @@ fun GhostHologramLayer(
 }
 
 /**
+ * Draws pro-photographer composition guides (Rule of Thirds, Golden Ratio, Horizon 1/3-2/3,
+ * Portrait Eye-Line, Symmetry/Leading Lines, Combined) cleanly inside the locked yellow frame.
+ */
+private fun DrawScope.drawProCompositionGuide(
+    rule: CompositionRule,
+    left: Float,
+    top: Float,
+    w: Float,
+    h: Float,
+    targetX: Float,
+    targetY: Float
+) {
+    val subtleGrid = Color.White.copy(alpha = 0.24f)
+    val goldGuide = AccentYellow.copy(alpha = 0.62f)
+    val thinStroke = 1.dp.toPx()
+    val dashStroke = 1.4.dp.toPx()
+    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+
+    val px = left + targetX.coerceIn(0.15f, 0.85f) * w
+    val py = top + targetY.coerceIn(0.15f, 0.85f) * h
+
+    fun drawPowerPoint(x: Float, y: Float) {
+        drawCircle(
+            color = AccentYellow.copy(alpha = 0.25f),
+            radius = 12.dp.toPx(),
+            center = Offset(x, y)
+        )
+        drawCircle(
+            color = AccentYellow.copy(alpha = 0.92f),
+            radius = 7.dp.toPx(),
+            center = Offset(x, y),
+            style = Stroke(width = 1.6.dp.toPx())
+        )
+        drawCircle(
+            color = AccentYellow,
+            radius = 2.4.dp.toPx(),
+            center = Offset(x, y)
+        )
+    }
+
+    when (rule) {
+        CompositionRule.RULE_OF_THIRDS -> {
+            val x1 = left + w / 3f
+            val x2 = left + w * 2f / 3f
+            val y1 = top + h / 3f
+            val y2 = top + h * 2f / 3f
+            drawLine(subtleGrid, Offset(x1, top), Offset(x1, top + h), thinStroke)
+            drawLine(subtleGrid, Offset(x2, top), Offset(x2, top + h), thinStroke)
+            drawLine(subtleGrid, Offset(left, y1), Offset(left + w, y1), thinStroke)
+            drawLine(subtleGrid, Offset(left, y2), Offset(left + w, y2), thinStroke)
+            drawPowerPoint(px, py)
+        }
+        CompositionRule.GOLDEN_RATIO -> {
+            val x1 = left + w * 0.382f
+            val x2 = left + w * 0.618f
+            val y1 = top + h * 0.382f
+            val y2 = top + h * 0.618f
+            val phiCol = AccentYellow.copy(alpha = 0.26f)
+            drawLine(phiCol, Offset(x1, top), Offset(x1, top + h), thinStroke)
+            drawLine(phiCol, Offset(x2, top), Offset(x2, top + h), thinStroke)
+            drawLine(phiCol, Offset(left, y1), Offset(left + w, y1), thinStroke)
+            drawLine(phiCol, Offset(left, y2), Offset(left + w, y2), thinStroke)
+            drawPowerPoint(px, py)
+        }
+        CompositionRule.HORIZON_LOW_SKY -> {
+            val horizonY = top + h * 0.667f
+            drawLine(goldGuide, Offset(left, horizonY), Offset(left + w, horizonY), dashStroke, pathEffect = dashEffect)
+            drawLine(subtleGrid, Offset(left + w / 3f, top), Offset(left + w / 3f, top + h), thinStroke)
+            drawLine(subtleGrid, Offset(left + w * 2f / 3f, top), Offset(left + w * 2f / 3f, top + h), thinStroke)
+        }
+        CompositionRule.HORIZON_HIGH_LAND -> {
+            val horizonY = top + h * 0.333f
+            drawLine(goldGuide, Offset(left, horizonY), Offset(left + w, horizonY), dashStroke, pathEffect = dashEffect)
+            drawLine(subtleGrid, Offset(left + w / 3f, top), Offset(left + w / 3f, top + h), thinStroke)
+            drawLine(subtleGrid, Offset(left + w * 2f / 3f, top), Offset(left + w * 2f / 3f, top + h), thinStroke)
+        }
+        CompositionRule.PORTRAIT_EYE_LINE -> {
+            val eyeY = top + h * 0.333f
+            val cx = left + w * 0.5f
+            drawLine(goldGuide, Offset(left, eyeY), Offset(left + w, eyeY), dashStroke, pathEffect = dashEffect)
+            drawLine(subtleGrid, Offset(cx, top), Offset(cx, top + h), thinStroke)
+            drawPowerPoint(px, eyeY)
+        }
+        CompositionRule.SYMMETRY_LEADING -> {
+            val cx = left + w * 0.5f
+            drawLine(goldGuide, Offset(cx, top), Offset(cx, top + h), dashStroke, pathEffect = dashEffect)
+            drawLine(subtleGrid, Offset(left, top + h), Offset(px, py), thinStroke)
+            drawLine(subtleGrid, Offset(left + w, top + h), Offset(px, py), thinStroke)
+            drawPowerPoint(px, py)
+        }
+        CompositionRule.COMBINED_THIRDS_HORIZON -> {
+            val horizonY = top + h * 0.667f
+            val x1 = left + w / 3f
+            val x2 = left + w * 2f / 3f
+            drawLine(goldGuide, Offset(left, horizonY), Offset(left + w, horizonY), dashStroke, pathEffect = dashEffect)
+            drawLine(subtleGrid, Offset(x1, top), Offset(x1, top + h), thinStroke)
+            drawLine(subtleGrid, Offset(x2, top), Offset(x2, top + h), thinStroke)
+            drawPowerPoint(px, py)
+        }
+        CompositionRule.NATURAL_FRAME -> {
+            val leftBand = left + w * 0.18f
+            val rightBand = left + w * 0.82f
+            drawLine(goldGuide, Offset(leftBand, top), Offset(leftBand, top + h), dashStroke, pathEffect = dashEffect)
+            drawLine(goldGuide, Offset(rightBand, top), Offset(rightBand, top + h), dashStroke, pathEffect = dashEffect)
+            drawLine(subtleGrid, Offset(left, top + h * 0.667f), Offset(left + w, top + h * 0.667f), thinStroke)
+            drawPowerPoint(px, py)
+        }
+        CompositionRule.TRIANGLE_PYRAMID -> {
+            // GudoCam-style golden dashed composition triangle
+            val apex = Offset(left + w * 0.5f, top + h * 0.18f)
+            val bl = Offset(left + w * 0.12f, top + h * 0.85f)
+            val br = Offset(left + w * 0.88f, top + h * 0.85f)
+            drawLine(goldGuide, apex, bl, dashStroke, pathEffect = dashEffect)
+            drawLine(goldGuide, apex, br, dashStroke, pathEffect = dashEffect)
+            drawLine(goldGuide, bl, br, dashStroke, pathEffect = dashEffect)
+            drawPowerPoint(px, py)
+        }
+        CompositionRule.DIAGONAL_DYNAMIC -> {
+            drawLine(goldGuide, Offset(left, top + h), Offset(left + w, top), dashStroke, pathEffect = dashEffect)
+            drawLine(subtleGrid, Offset(left, top), Offset(left + w, top + h), thinStroke)
+            drawPowerPoint(px, py)
+        }
+    }
+}
+
+/**
  * Interactive 4-stage Kapi-inspired AI overlay adapted to Zoom Box's square theme:
  * 1. [AiFlowStage.SELECT_SUBJECT]: Tappable white corner-bracket boxes on detected objects
- * 2. [AiFlowStage.ALIGN_CAMERA]: Live gyroscope-driven square target alignment + perspective box
- * 3. [AiFlowStage.LOCKED]: "Ting!" chime + luminous gradient border glow + yellow box + multi-angle auto-zoom
+ * 2. [AiFlowStage.ALIGN_CAMERA]: Smooth gyroscope-driven alignment toward pro-photographer target point
+ * 3. [AiFlowStage.LOCKED]: "Ting!" chime + luminous gradient border glow + yellow box + pro composition guides
  */
 @Composable
 fun AiViewfinderOverlay(
@@ -280,47 +410,85 @@ fun AiViewfinderOverlay(
 ) {
     val animatedRoll by animateFloatAsState(
         targetValue = levelState.rollDegrees,
-        animationSpec = spring(stiffness = 300f, dampingRatio = 0.78f),
+        animationSpec = spring(stiffness = 280f, dampingRatio = 0.80f),
         label = "horizon_roll"
     )
     val isLevel = abs(animatedRoll) <= 1.8f
     val result = aiState.result
 
     // Compute live normalized alignment offset (-1f..1f) during ALIGN_CAMERA
+    // Softened gain (28° span) & anchored to activeAngle's photographer target point (targetX, targetY)
     var alignNormX = 0f
     var alignNormY = 0f
     var alignDist = 1f
     if (aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null) {
-        val targetOffsetX = (result.box.centerX - 0.5f) * 2.2f
-        val targetOffsetY = (result.box.centerY - 0.5f) * 2.2f
+        val tX = result.activeAngle.targetX.coerceIn(0.25f, 0.75f)
+        val tY = result.activeAngle.targetY.coerceIn(0.25f, 0.75f)
+        val targetOffsetX = (result.box.centerX - tX) * 1.45f
+        val targetOffsetY = (result.box.centerY - tY) * 1.45f
 
         var dyaw = levelState.yawDegrees - result.anchorYaw
         while (dyaw > 180f) dyaw -= 360f
         while (dyaw < -180f) dyaw += 360f
         val dpitch = levelState.pitchDegrees - result.anchorPitch
 
-        // Moving phone right (positive dyaw) brings a right-side target toward center
-        alignNormX = (targetOffsetX - dyaw / 18f).coerceIn(-0.95f, 0.95f)
-        alignNormY = (targetOffsetY - dpitch / 18f).coerceIn(-0.95f, 0.95f)
+        // Moving phone right (positive dyaw) brings a right-side subject toward target point
+        alignNormX = (targetOffsetX - dyaw / 28f).coerceIn(-0.90f, 0.90f)
+        alignNormY = (targetOffsetY - dpitch / 28f).coerceIn(-0.90f, 0.90f)
         alignDist = hypot(alignNormX, alignNormY)
     }
 
-    // Hold steady inside the target square for 280ms -> trigger "TING!" lock-on + Auto-Zoom
-    val isInsideTarget = aiState.stage == AiFlowStage.ALIGN_CAMERA && alignDist <= 0.16f
+    // Hold steady inside the target square for 220ms -> trigger "TING!" lock-on + Auto-Zoom
+    val isInsideTarget = aiState.stage == AiFlowStage.ALIGN_CAMERA && alignDist <= 0.20f
     var hasLockedThisStage by remember(aiState.stage, result) { mutableStateOf(false) }
     LaunchedEffect(isInsideTarget, hasLockedThisStage) {
         if (isInsideTarget && !hasLockedThisStage) {
-            delay(280)
+            delay(220)
             hasLockedThisStage = true
             onAlignedLock()
         }
     }
 
+    val isIndonesian = Locale.getDefault().language.let { it == "in" || it == "id" }
+
     BoxWithConstraints(modifier = modifier) {
         val containerW = maxWidth
         val containerH = maxHeight
 
-        // 0. Luminous gradient border glow when LOCKED (Kapi screenshot 4 style)
+        // 00. Brief floating pop-up toast after AI lock auto-dismisses overlay & rainbow border
+        AnimatedVisibility(
+            visible = aiState.successToast != null && aiState.stage == AiFlowStage.IDLE,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 56.dp, start = 16.dp, end = 16.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .adaptiveAiPill(active = true, cornerRadius = 20.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = LevelGreen,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = aiState.successToast.orEmpty(),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // 0. Luminous gradient border glow when LOCKED
         if (aiState.stage == AiFlowStage.LOCKED && aiState.showBoxOverlay) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val strokePx = 4.dp.toPx()
@@ -334,7 +502,7 @@ fun AiViewfinderOverlay(
             }
         }
 
-        // 1. Live Horizon Leveler Line (hidden during SELECT_SUBJECT to keep view super clean)
+        // 1. Live Horizon Leveler Line (only shown during ALIGN_CAMERA / LOCKED)
         if (showLeveler && aiState.stage != AiFlowStage.SELECT_SUBJECT) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val cx = size.width / 2f
@@ -381,17 +549,20 @@ fun AiViewfinderOverlay(
                 if (!levelState.hasSensor) {
                     stringResource(R.string.ai_stage_align_no_sensor)
                 } else {
-                    stringResource(R.string.ai_stage_align_camera)
+                    val ruleName = result?.rule?.let { if (isIndonesian) it.labelId else it.labelEn }.orEmpty()
+                    val base = stringResource(R.string.ai_stage_align_camera)
+                    if (ruleName.isNotEmpty()) "$base ($ruleName)" else base
                 }
             }
             AiFlowStage.LOCKED -> {
                 if (result != null && aiState.showBoxOverlay) {
+                    val ruleLabel = if (isIndonesian) result.rule.labelId else result.rule.labelEn
                     val base = stringResource(
                         R.string.ai_stage_locked,
                         result.subject,
                         String.format(Locale.US, "%.1f", result.suggestedZoom)
                     )
-                    if (result.sourceMode != "AI") "$base (${result.sourceMode})" else base
+                    "$base • $ruleLabel"
                 } else null
             }
             else -> null
@@ -417,9 +588,11 @@ fun AiViewfinderOverlay(
                 Text(
                     text = bannerText,
                     color = Color.White,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
-                    lineHeight = 16.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 if (aiState.stage == AiFlowStage.ALIGN_CAMERA) {
@@ -480,57 +653,53 @@ fun AiViewfinderOverlay(
             }
         }
 
-        // 4. STAGE 2: Interactive Square Alignment Guide (Zoom Box square theme, Kapi gyroscope feel)
+        // 4. STAGE 2: Smooth Pro-Photographer Target Alignment Guide
         if (aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null) {
             val animX by animateFloatAsState(
                 targetValue = alignNormX,
-                animationSpec = spring(stiffness = 260f, dampingRatio = 0.72f),
+                animationSpec = spring(stiffness = 190f, dampingRatio = 0.82f),
                 label = "align_x"
             )
             val animY by animateFloatAsState(
                 targetValue = alignNormY,
-                animationSpec = spring(stiffness = 260f, dampingRatio = 0.72f),
+                animationSpec = spring(stiffness = 190f, dampingRatio = 0.82f),
                 label = "align_y"
             )
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val cx = size.width * 0.5f
-                val cy = size.height * 0.5f
-                val maxTravelX = size.width * 0.28f
-                val maxTravelY = size.height * 0.24f
+                val targetXFrac = result.activeAngle.targetX.coerceIn(0.25f, 0.75f)
+                val targetYFrac = result.activeAngle.targetY.coerceIn(0.25f, 0.75f)
+                val tx = size.width * targetXFrac
+                val ty = size.height * targetYFrac
+                val maxTravelX = size.width * 0.24f
+                val maxTravelY = size.height * 0.20f
 
-                // Subtle glowing wireframe target frame (like Kapi step 2 hologram box)
-                val b = result.box
-                val frameLeft = b.left * size.width
-                val frameTop = b.top * size.height
-                val frameW = (b.right - b.left) * size.width
-                val frameH = (b.bottom - b.top) * size.height
-                drawRoundRect(
-                    color = if (isInsideTarget) AccentYellow.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.50f),
-                    topLeft = Offset(frameLeft, frameTop),
-                    size = Size(frameW, frameH),
-                    cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
-                    style = Stroke(width = 2.dp.toPx())
-                )
+                // Subtle 3x3 photographer reference grid in Stage 2
+                val gridCol = Color.White.copy(alpha = 0.16f)
+                val gStroke = 1.dp.toPx()
+                drawLine(gridCol, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), gStroke)
+                drawLine(gridCol, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), gStroke)
+                drawLine(gridCol, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), gStroke)
+                drawLine(gridCol, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), gStroke)
 
-                // Center hollow target square (Zoom Box square identity)
-                val targetSize = 52.dp.toPx()
+                // Hollow golden target square anchored at the photographer's target point
+                val targetSize = 54.dp.toPx()
                 val targetColor = if (isInsideTarget) LevelGreen else AccentYellow
                 drawRoundRect(
                     color = targetColor,
-                    topLeft = Offset(cx - targetSize / 2f, cy - targetSize / 2f),
+                    topLeft = Offset(tx - targetSize / 2f, ty - targetSize / 2f),
                     size = Size(targetSize, targetSize),
                     cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
                     style = Stroke(width = if (isInsideTarget) 3.5.dp.toPx() else 2.5.dp.toPx())
                 )
 
-                // Live gyroscope-driven solid rounded square sliding toward center
+                // Smooth gyroscope-driven solid rounded square sliding toward the target point
                 val indSize = 26.dp.toPx()
-                val indCx = cx + animX * maxTravelX
-                val indCy = cy + animY * maxTravelY
+                val indCx = (tx + animX * maxTravelX).coerceIn(28.dp.toPx(), size.width - 28.dp.toPx())
+                val indCy = (ty + animY * maxTravelY).coerceIn(90.dp.toPx(), size.height - 60.dp.toPx())
                 if (!isInsideTarget) {
                     drawLine(
-                        color = AccentYellow.copy(alpha = 0.6f),
-                        start = Offset(cx, cy),
+                        color = AccentYellow.copy(alpha = 0.65f),
+                        start = Offset(tx, ty),
                         end = Offset(indCx, indCy),
                         strokeWidth = 1.6.dp.toPx(),
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)),
@@ -546,9 +715,8 @@ fun AiViewfinderOverlay(
             }
         }
 
-        // 5. STAGE 3/4: LOCKED Yellow Framing Box — synced to centered Zoom Box crop geometry
+        // 5. STAGE 3/4: LOCKED Yellow Framing Box + Pro Photographer Visual Composition Guides
         if (aiState.stage == AiFlowStage.LOCKED && result != null && aiState.showBoxOverlay) {
-            // Zoom Box Camera always crops centered at 1/zoom; align the locked yellow frame symmetrically
             val zoomFactor = result.suggestedZoom.coerceIn(1.0f, 5.0f)
             val halfSpan = (0.44f / zoomFactor).coerceIn(0.14f, 0.43f)
             val targetLeft = (0.5f - halfSpan).coerceIn(0.06f, 0.36f)
@@ -583,6 +751,17 @@ fun AiViewfinderOverlay(
                 val h = (animBottom - animTop) * size.height
                 val cornerLen = (minOf(w, h) * 0.16f).coerceIn(14.dp.toPx(), 28.dp.toPx())
 
+                // Draw pro-photographer guide lines & power point inside the locked frame
+                drawProCompositionGuide(
+                    rule = result.rule,
+                    left = left,
+                    top = top,
+                    w = w,
+                    h = h,
+                    targetX = result.activeAngle.targetX,
+                    targetY = result.activeAngle.targetY
+                )
+
                 drawRoundRect(
                     color = AccentYellow.copy(alpha = 0.85f),
                     topLeft = Offset(left, top),
@@ -608,6 +787,7 @@ fun AiViewfinderOverlay(
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 12.dp, start = 8.dp, end = 8.dp)
                     .adaptiveAiPill(active = true, cornerRadius = 20.dp)
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -615,7 +795,8 @@ fun AiViewfinderOverlay(
                 result.angles.forEachIndexed { idx, option ->
                     val selected = idx == result.selectedAngleIndex
                     val chipZoom = String.format(Locale.US, "%.1f×", option.zoom)
-                    val chipText = "${if (idx == 0) "★ " else ""}${option.label} $chipZoom"
+                    val baseChip = if (option.label.endsWith("mm", ignoreCase = true)) option.label else "${option.label} $chipZoom"
+                    val chipText = "${if (idx == 0) "★ " else ""}$baseChip"
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
@@ -635,7 +816,8 @@ fun AiViewfinderOverlay(
                     }
                 }
 
-                if (abs(result.previousZoom - result.suggestedZoom) >= 0.15f) {
+                val hasMatchingAngle = result.angles.any { abs(it.zoom - result.previousZoom) < 0.15f }
+                if (!hasMatchingAngle && abs(result.previousZoom - result.suggestedZoom) >= 0.15f) {
                     val prevLabel = String.format(Locale.US, "%.1f×", result.previousZoom)
                     Row(
                         modifier = Modifier
@@ -766,9 +948,12 @@ fun AiInfoDialog(
     onToggleAutoZoom: (Boolean) -> Unit,
     onToggleSoundFx: (Boolean) -> Unit,
     onSelectAngle: (Int) -> Unit,
+    onApplyLook: (String) -> Unit = {},
+    onApplyExposure: (Float) -> Unit = {},
     onReanalyze: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isIndonesian = Locale.getDefault().language.let { it == "in" || it == "id" }
     Dialog(onDismissRequest = onDismiss) {
         val style = LocalUiStyle.current
         Column(
@@ -777,6 +962,7 @@ fun AiInfoDialog(
                 .clip(RoundedCornerShape(24.dp))
                 .background(if (style == UiStyle.MATERIAL) UiChrome.container() else Color(0xEE181611))
                 .border(1.dp, AccentYellow.copy(alpha = 0.4f), RoundedCornerShape(24.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
@@ -810,10 +996,70 @@ fun AiInfoDialog(
             val result = aiState.result
             when {
                 result != null -> {
-                    InfoRow(stringResource(R.string.ai_dialog_engine), result.sourceMode)
+                    val sceneLabel = if (isIndonesian) result.sceneCategory.labelId else result.sceneCategory.labelEn
+                    val ruleLabel = if (isIndonesian) result.rule.labelId else result.rule.labelEn
                     InfoRow(stringResource(R.string.ai_dialog_sensor), levelState.sensorSource)
-                    InfoRow(stringResource(R.string.ai_dialog_subject), result.subject)
-                    InfoRow(stringResource(R.string.ai_dialog_composition), result.composition)
+                    InfoRow(if (isIndonesian) "Skor Komposisi" else "Composition Score", "${result.compositionScore}/100")
+                    InfoRow(stringResource(R.string.ai_dialog_subject), "${result.subject} ($sceneLabel)")
+                    InfoRow(stringResource(R.string.ai_dialog_composition), ruleLabel)
+
+                    // GudoCam-inspired 1-Tap Recommended Film Look & Exposure EV action row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.07f))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isIndonesian) "Filter Cocok" else "Matched Film",
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 10.5.sp
+                            )
+                            Text(
+                                text = result.recommendedLookName,
+                                color = AccentYellow,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = if (isIndonesian) "Pakai" else "Apply",
+                            color = Color(0xFF1A160B),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(AccentYellow)
+                                .clickable {
+                                    onApplyLook(result.recommendedLookId)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                        if (abs(result.suggestedEv) >= 0.15f) {
+                            val evStr = String.format(Locale.US, "%+.1f EV", result.suggestedEv)
+                            Text(
+                                text = evStr,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .clickable {
+                                        onApplyExposure(result.suggestedEv)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
                     InfoRow("Zoom Terpilih", String.format(Locale.US, "%.1f× (dari %.1f×)", result.suggestedZoom, result.previousZoom))
                     InfoRow("Sudut HP", "${String.format(Locale.US, "%.1f°", levelState.rollDegrees)} (${if (levelState.isLevel) "Sejajar" else "Agak miring"})")
 
@@ -822,22 +1068,33 @@ fun AiInfoDialog(
 
                     Text(stringResource(R.string.ai_dialog_framing_tips), color = AccentYellow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Text("${result.tip} ${result.angleTip}", color = Color.White.copy(alpha = 0.92f), fontSize = 12.sp, lineHeight = 16.sp)
+                    if (result.lightingNote.isNotBlank()) {
+                        Text(if (isIndonesian) "Cahaya & Eksposur" else "Lighting & Exposure", color = AccentYellow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(result.lightingNote, color = Color.White.copy(alpha = 0.90f), fontSize = 12.sp, lineHeight = 16.sp)
+                    }
 
                     if (result.angles.size > 1) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             result.angles.forEachIndexed { idx, opt ->
                                 val selected = idx == result.selectedAngleIndex
-                                val lbl = "${opt.label} ${String.format(Locale.US, "%.1f×", opt.zoom)}"
+                                val lbl = if (opt.label.endsWith("mm", ignoreCase = true)) opt.label else "${opt.label} ${String.format(Locale.US, "%.1f×", opt.zoom)}"
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (selected) AccentYellow else Color.White.copy(alpha = 0.12f))
                                         .clickable { onSelectAngle(idx) }
-                                        .padding(vertical = 7.dp),
+                                        .padding(vertical = 7.dp, horizontal = 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(lbl, color = if (selected) Color(0xFF1A160B) else Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = lbl,
+                                        color = if (selected) Color(0xFF1A160B) else Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }

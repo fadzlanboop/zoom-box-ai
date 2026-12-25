@@ -244,7 +244,7 @@
 
     <!-- AI Framing & Resilient Backup UI -->
     <string name="ai_btn_auto">AI Auto</string>
-    <string name="ai_btn_scanning">Scan…</string>
+    <string name="ai_btn_scanning">Scan</string>
     <string name="ai_stage_select_subject">Mau foto %1$s? Ketuk kotak subjek di bawah.</string>
     <string name="ai_stage_align_camera">Geser HP perlahan sampai kotak pas menyatu ke kotak target</string>
     <string name="ai_stage_align_no_sensor">Sensor orientasi tidak tersedia — ketuk Kunci Langsung</string>
@@ -266,5 +266,5 @@
     <string name="ai_dialog_done">Selesai</string>
     <string name="ai_dialog_retry">Coba Scan Lagi</string>
     <string name="ai_dialog_start_scan">Mulai Scan Interaktif</string>
-    <string name="ai_dialog_empty_desc">Ketuk AI Auto untuk deteksi subjek, luruskan kotak panduan hingga bunyi "Ting!", dan atur zoom otomatis ke angle terbaik. Dilengkapi backup otomatis (Backup AI &amp; Mode Offline).</string>
+    <string name="ai_dialog_empty_desc">Ketuk AI Auto untuk deteksi subjek, luruskan kotak panduan hingga bunyi "Ting!", dan atur zoom otomatis ke angle terbaik. Menyesuaikan komposisi fotografer otomatis untuk objek, orang, pemandangan, pohon, langit, dan gabungan.</string>
 </resources>

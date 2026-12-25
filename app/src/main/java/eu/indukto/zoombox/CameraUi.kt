@@ -2704,22 +2704,26 @@ fun CameraActiveScreen(
         }
         val triggerAiAnalyze: () -> Unit = {
             if (!aiFramingState.isLoading) {
-                val snap = snapshotProviderRef.value?.invoke()
-                if (snap == null) {
-                    aiFramingState = aiFramingState.copy(
-                        stage = AiFlowStage.IDLE,
-                        error = "Pratinjau kamera belum siap. Coba lagi sebentar.",
-                        showInfoDialog = true
-                    )
-                } else {
-                    aiFramingState = aiFramingState.copy(
-                        stage = AiFlowStage.SCANNING,
-                        error = null
-                    )
-                    val currentZoomNow = viewModel.digitalZoomRatio.value
-                    val snapYaw = levelState.yawDegrees
-                    val snapPitch = levelState.pitchDegrees
-                    aiScope.launch {
+                aiFramingState = aiFramingState.copy(
+                    stage = AiFlowStage.SCANNING,
+                    error = null,
+                    successToast = null
+                )
+                val currentZoomNow = viewModel.digitalZoomRatio.value
+                val snapYaw = levelState.yawDegrees
+                val snapPitch = levelState.pitchDegrees
+                aiScope.launch {
+                    val snap = snapshotProviderRef.value?.invoke() ?: run {
+                        kotlinx.coroutines.delay(160)
+                        snapshotProviderRef.value?.invoke()
+                    }
+                    if (snap == null) {
+                        aiFramingState = aiFramingState.copy(
+                            stage = AiFlowStage.IDLE,
+                            error = "Pratinjau kamera belum siap. Coba lagi sebentar.",
+                            showInfoDialog = true
+                        )
+                    } else {
                         val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
                         val res = VisionAdvisorClient.analyzeFrame(
                             bitmap = snap,
@@ -2956,7 +2960,7 @@ fun CameraActiveScreen(
         AiViewfinderOverlay(
             aiState = aiFramingState,
             levelState = levelState,
-            showLeveler = true,
+            showLeveler = aiFramingState.stage != AiFlowStage.IDLE,
             modifier = Modifier
                 .offset(x = vfX, y = vfTop)
                 .size(width = vfWidth, height = vfHeight),
@@ -2986,10 +2990,33 @@ fun CameraActiveScreen(
                 if (aiFramingState.autoZoomEnabled && !isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
                     runCatching { viewModel.setZoom(cur.suggestedZoom.coerceIn(1f, 5f)) }
                 }
+                if (aiFramingState.autoZoomEnabled && kotlin.math.abs(cur.suggestedEv) >= 0.2f) {
+                    runCatching { viewModel.setExposure(cur.suggestedEv.coerceIn(-2.0f, 2.0f)) }
+                }
+                val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+                val mm = (23f * cur.suggestedZoom).toInt().coerceAtLeast(23)
+                val evSuffix = if (kotlin.math.abs(cur.suggestedEv) >= 0.2f) {
+                    val sign = if (cur.suggestedEv > 0f) "+" else ""
+                    " • ${sign}${String.format(java.util.Locale.US, "%.1f", cur.suggestedEv)} EV"
+                } else ""
+                val toastMsg = if (isId) {
+                    "Mode AI berhasil • ${mm}mm$evSuffix"
+                } else {
+                    "AI mode ready • ${mm}mm$evSuffix"
+                }
+                // Auto-turn off AI overlay & rainbow border immediately after applying recommendation
+                // while keeping full details & angle options accessible via the Info (i) button!
                 aiFramingState = aiFramingState.copy(
-                    stage = AiFlowStage.LOCKED,
-                    showBoxOverlay = true
+                    stage = AiFlowStage.IDLE,
+                    showBoxOverlay = false,
+                    successToast = toastMsg
                 )
+                aiScope.launch {
+                    kotlinx.coroutines.delay(2200)
+                    if (aiFramingState.successToast == toastMsg) {
+                        aiFramingState = aiFramingState.copy(successToast = null)
+                    }
+                }
             },
             onSelectAngle = { idx ->
                 val cur = aiFramingState.result ?: return@AiViewfinderOverlay
@@ -3074,6 +3101,14 @@ fun CameraActiveScreen(
                     val updated = cur.copy(selectedAngleIndex = safeIdx)
                     aiFramingState = aiFramingState.copy(result = updated)
                     viewModel.setZoom(updated.suggestedZoom.coerceIn(1f, 5f))
+                },
+                onApplyLook = { lookId ->
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    runCatching { viewModel.setLook(lookId) }
+                },
+                onApplyExposure = { ev ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    runCatching { viewModel.setExposure(ev.coerceIn(-2.0f, 2.0f)) }
                 },
                 onReanalyze = triggerAiAnalyze,
                 onDismiss = {
@@ -3188,7 +3223,7 @@ fun CameraActiveScreen(
         // rendered content to (vfTop + vfHeight - spec offset) so the bubble
         // sits ~10dp above the viewfinder bottom edge per the Figma
         // `control-bubble` block (top 61.38%, bottom reserve 31.69%).
-        val morphBottomAnchorPx = with(LocalDensity.current) { (vfTop + vfHeight + 68.dp).roundToPx() }
+        val morphBottomAnchorPx = with(LocalDensity.current) { (vfTop + vfHeight + 96.dp).roundToPx() }
         Box(
             modifier = Modifier
                 // Anchor content at horizontal center + viewfinder bottom so the

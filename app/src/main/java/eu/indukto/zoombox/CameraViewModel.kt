@@ -1888,7 +1888,7 @@ class CameraViewModel @JvmOverloads constructor(
             decoder.recycle()
 
             val matrix = orientationMatrix(exifOrientation)
-            if (_isFrontCamera.value) matrix.postScale(-1f, 1f)
+            if (_isFrontCamera.value && !CropRectCalculator.orientationOps(exifOrientation).mirrorXAfterRotate) matrix.postScale(-1f, 1f)
 
             finalBitmap = if (matrix.isIdentity) regionBitmap
             else {
@@ -1917,7 +1917,7 @@ class CameraViewModel @JvmOverloads constructor(
                 }) ?: return
 
             val matrix = orientationMatrix(exifOrientation)
-            if (_isFrontCamera.value) matrix.postScale(-1f, 1f)
+            if (_isFrontCamera.value && !CropRectCalculator.orientationOps(exifOrientation).mirrorXAfterRotate) matrix.postScale(-1f, 1f)
 
             val normalizedBitmap = try {
                 if (matrix.isIdentity) originalBitmap

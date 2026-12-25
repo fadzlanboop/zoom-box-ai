@@ -250,7 +250,7 @@
 
     <!-- AI Framing & Resilient Backup UI -->
     <string name="ai_btn_auto">AI Auto</string>
-    <string name="ai_btn_scanning">Scanning…</string>
+    <string name="ai_btn_scanning">Scan</string>
     <string name="ai_stage_select_subject">Want to shoot %1$s? Tap a box below.</string>
     <string name="ai_stage_align_camera">Move phone gently until the live square locks into the target</string>
     <string name="ai_stage_align_no_sensor">Orientation sensor unavailable — tap Lock Now to apply framing</string>
@@ -272,5 +272,5 @@
     <string name="ai_dialog_done">Done</string>
     <string name="ai_dialog_retry">Try Scanning Again</string>
     <string name="ai_dialog_start_scan">Start Interactive Scan</string>
-    <string name="ai_dialog_empty_desc">Tap AI Auto to detect subjects, align the live square until you hear "Ting!", and auto-adjust zoom for the best angle. Includes automatic Backup AI &amp; Offline fallback.</string>
+    <string name="ai_dialog_empty_desc">Tap AI Auto to detect subjects, align the live square until you hear "Ting!", and auto-adjust zoom for the best angle. Adapts automatically to objects, portraits, landscapes, trees, sky, and combined scenes.</string>
 </resources>
