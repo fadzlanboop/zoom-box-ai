@@ -3,8 +3,13 @@ package eu.indukto.zoombox.ai
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -31,7 +36,9 @@ import kotlin.math.min
 object VisionAdvisorClient {
 
     private const val XRINA_BASE = "https://apiii-xrina.my.id"
-    private const val TIMEOUT_MS = 14_000
+    private const val TIMEOUT_MS = 7_000
+    private const val UPLOAD_TIMEOUT_MS = 5_000
+    private const val GLOBAL_AI_DEADLINE_MS = 8_500L
     private const val QUOTA_COOLDOWN_MS = 10 * 60 * 1000L
 
     @Volatile
@@ -77,17 +84,13 @@ object VisionAdvisorClient {
             else -> "UPRIGHT_EYE_LEVEL"
         }
         val taste = if (learnedStyleHint.isNotBlank()) " $learnedStyleHint" else ""
-        return "Master editorial & National Geographic photographer AI director (zoom ${zStr}x, base 23mm, light=$lightTags, cameraPitch=$pitchTag).$taste " +
-            "POSTURE RULE: If cameraPitch is TILTED_DOWN on a standing object/person/product where Rule of Thirds, Portrait Eye-Line, or Symmetry looks cleaner upright, tell the user in angleTip to lower & hold the phone UPRIGHT at subject level (Tegakkan & rendahkan HP sejajar subjek). Use FLAT_LAY_OVERHEAD only for 90° top-down tabletop shots and LOW_ANGLE_HERO for upward heroic angles. " +
-            "STEP 1 (DETECT): Identify ONLY the 1 main subject the user is currently aiming at near the center/Zoom Box (never generic 'Objek'). " +
-            "STEP 2 (FINAL EDITORIAL PLACEMENT — DO NOT ALWAYS CENTER!): Follow world-class internet photography composition standards for targetX/targetY (where the subject SHOULD sit in the final shot): " +
-            "For person + scenery / environmental portrait / landscape / travel / minimalist shots, place the subject OFF-CENTER on left third (targetX=0.33) or right third (targetX=0.67) and lower (targetY=0.58-0.66) so the scenery/sky/view dominates 2/3 of the frame (open side = 2/3 breathing room & look-space, wide 1.0-1.4x)! " +
-            "For Rule of Thirds or Golden Ratio, use power points (0.33/0.67 or 0.38/0.62, Y=0.36-0.64). " +
-            "Use center (0.5, 0.45-0.5) ONLY when strict symmetry, natural frame-in-frame, flat-lay 90°, or tight hero detail truly demands center! " +
-            "Pick the BEST dynamic focal length (1.0=23mm wide/scenic-dominant, 1.2-1.3=28-30mm environmental, 1.5-1.7=35-39mm thirds, 2.0-2.4=46-55mm portrait/frame/clean-clutter, 2.7-3.2=62-74mm detail) and give 1 concrete move (geser kiri/kanan agar pemandangan dominan, mundur/maju, rendahkan HP). " +
-            "Reply ONLY minified JSON (no markdown) in $lang: " +
-            """{"lightingNote":"1 short exposure/golden-hour tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[top,left,bottom,right],"angleTip":"1 concrete camera move to improve shot","zoomReason":"why this mm fits","angles":[{"label":"<Style> <mm>mm","zoom":1.3,"rule":"NEGATIVE_SPACE|RULE_OF_THIRDS|GOLDEN_RATIO|HORIZON_LOW_SKY|NATURAL_FRAME|SYMMETRY_LEADING|PORTRAIT_EYE_LINE|TRIANGLE_PYRAMID|DIAGONAL_DYNAMIC|SILHOUETTE_BACKLIGHT|FLAT_LAY_OVERHEAD|LOW_ANGLE_HERO|CENTER_DOMINANT","targetX":0.33,"targetY":0.62,"box":[top,left,bottom,right],"composition":"<Rule Name>","tip":"short move tip"},{"label":"<Alt> <mm>mm","zoom":2.1,"rule":"RULE_OF_THIRDS","targetX":0.67,"targetY":0.38,"box":[top,left,bottom,right],"composition":"<Rule Name>","tip":"short tip"}]}]} """ +
-            "Coords 0.0..1.0. Zoom 1.0..3.5. Primary angle[0] must use true off-center targetX/targetY whenever scenery/thirds/negative space looks better than center."
+        return "Pro photographer AI (zoom ${zStr}x, base 23mm, light=$lightTags, pitch=$pitchTag).$taste " +
+            "1) Detect ONLY the 1 main subject near center/Zoom Box (exact name, never 'Objek'). " +
+            "2) Place off-center for scenery/portrait/minimalist (targetX=0.33 or 0.67, targetY=0.58-0.66 so scenery dominates 2/3); center (0.5,0.45) ONLY for symmetry/frame-in-frame/flat-lay/macro. " +
+            "3) If pitch=TILTED_DOWN on standing object/person, advise upright eye-level in angleTip. Pick best zoom (1.0=23mm wide, 1.3=30mm, 1.5=35mm, 2.2=50mm, 2.8=65mm). " +
+            "Reply ONLY minified JSON in $lang: " +
+            """{"lightingNote":"short tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[t,l,b,r],"angleTip":"1 short move","zoomReason":"why mm","angles":[{"label":"<Style> <mm>mm","zoom":1.3,"rule":"NEGATIVE_SPACE|RULE_OF_THIRDS|GOLDEN_RATIO|HORIZON_LOW_SKY|NATURAL_FRAME|SYMMETRY_LEADING|PORTRAIT_EYE_LINE|TRIANGLE_PYRAMID|DIAGONAL_DYNAMIC|SILHOUETTE_BACKLIGHT|FLAT_LAY_OVERHEAD|LOW_ANGLE_HERO|CENTER_DOMINANT","targetX":0.33,"targetY":0.62,"box":[t,l,b,r],"composition":"<Rule>","tip":"short move"}]}]}""" +
+            " Coords 0..1, zoom 1.0..3.5."
     }
 
     suspend fun analyzeFrame(
@@ -99,15 +102,15 @@ object VisionAdvisorClient {
         learnedStyleHint: String = ""
     ): Result<AiFramingResult> = withContext(Dispatchers.IO) {
         runCatching {
+            val startMs = System.currentTimeMillis()
             val activeBitmap = cropToActiveZoomRegion(bitmap, currentZoom)
             val lighting = analyzeLightingAndGaps(activeBitmap)
-            val jpegBytes = compressForUpload(activeBitmap, maxDim = 512, quality = 68)
-            val publicUrl = uploadTemporaryImage(jpegBytes)
-                ?: uploadTemporaryImage(jpegBytes)
+            val jpegBytes = compressForUpload(activeBitmap, maxDim = 384, quality = 56)
 
-            if (publicUrl != null) {
-                // Tier 1 (Primary): /ai/chatgpt (gpt-4o-mini Vision, live-verified HTTP 200 in ~2.6-3.7s)
-                // Direct multimodal JSON photographer advice with accurate object names & framing coordinates.
+            val onlineResult = withTimeoutOrNull(GLOBAL_AI_DEADLINE_MS) {
+                val publicUrl = uploadTemporaryImageFast(jpegBytes) ?: return@withTimeoutOrNull null
+
+                // Tier 1 (Primary): /ai/chatgpt (gpt-4o-mini Vision, compact prompt ~2-3.5s)
                 val now = System.currentTimeMillis()
                 if (now >= primaryQuotaBlockedUntilMs) {
                     val primaryAi = runCatching {
@@ -143,11 +146,10 @@ object VisionAdvisorClient {
                             primaryQuotaBlockedUntilMs = System.currentTimeMillis() + QUOTA_COOLDOWN_MS
                         }
                     }.getOrNull()
-                    if (primaryAi != null) return@runCatching primaryAi
+                    if (primaryAi != null) return@withTimeoutOrNull primaryAi
                 }
 
-                // Tier 2 (Backup): /ai-image/imagetoprompt (gemini-3.5-flash-lite, verified HTTP 200 ~2.5s)
-                // Combines flux + midjourney + stable_diffusion descriptions for rich object & scene accuracy.
+                // Tier 2 (Fast Backup): /ai-image/imagetoprompt (gemini-3.5-flash-lite)
                 val visionResult = runCatching {
                     val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
                     val body = httpGetString("$XRINA_BASE/ai-image/imagetoprompt?url=$encodedImage")
@@ -163,27 +165,29 @@ object VisionAdvisorClient {
                     ).filter { it.isNotBlank() }.joinToString(" ").trim()
                     if (desc.isBlank()) error("empty vision description")
 
-                    // Upgrade description with 5-Model AI Text Ensemble (Gemini 3.1 Flash -> Gemini 2.5 Pro -> Blackbox -> GPT -> Grok)
-                    val ensembleJson = AiEnsembleClient.directJsonFromDescription(
-                        sceneDescription = desc,
-                        currentZoom = currentZoom,
-                        isIndonesian = isIndonesian,
-                        learnedStyleHint = learnedStyleHint
-                    )
-                    if (!ensembleJson.isNullOrBlank()) {
-                        val parsedEnsemble = runCatching {
-                            parseFramingJson(
-                                raw = ensembleJson,
-                                previousZoom = currentZoom,
-                                anchorYaw = anchorYaw,
-                                anchorPitch = anchorPitch,
-                                isIndonesian = isIndonesian,
-                                lighting = lighting,
-                                bitmap = bitmap,
-                                sourceMode = "AI"
-                            )
-                        }.getOrNull()
-                        if (parsedEnsemble != null) return@runCatching parsedEnsemble
+                    // Only call 5-Model LLM ensemble if we still have plenty of time budget (< 4.5s elapsed)
+                    if (System.currentTimeMillis() - startMs < 4_500L) {
+                        val ensembleJson = AiEnsembleClient.directJsonFromDescription(
+                            sceneDescription = desc,
+                            currentZoom = currentZoom,
+                            isIndonesian = isIndonesian,
+                            learnedStyleHint = learnedStyleHint
+                        )
+                        if (!ensembleJson.isNullOrBlank()) {
+                            val parsedEnsemble = runCatching {
+                                parseFramingJson(
+                                    raw = ensembleJson,
+                                    previousZoom = currentZoom,
+                                    anchorYaw = anchorYaw,
+                                    anchorPitch = anchorPitch,
+                                    isIndonesian = isIndonesian,
+                                    lighting = lighting,
+                                    bitmap = bitmap,
+                                    sourceMode = "AI"
+                                )
+                            }.getOrNull()
+                            if (parsedEnsemble != null) return@runCatching parsedEnsemble
+                        }
                     }
 
                     val sceneCategory = classifySceneFromDescription(desc)
@@ -203,8 +207,9 @@ object VisionAdvisorClient {
                         sourceMode = "AI"
                     )
                 }.getOrNull()
-                if (visionResult != null) return@runCatching visionResult
+                visionResult
             }
+            if (onlineResult != null) return@runCatching onlineResult
 
             // Tier 3: Instant On-Device Pro Photographer Engine (Lighting + Natural Gaps + Sky/Landscape/Object)
             val offlineCategory = detectOfflineSceneCategory(bitmap, lighting)
@@ -1427,6 +1432,29 @@ object VisionAdvisorClient {
         return out.toByteArray()
     }
 
+    private suspend fun uploadTemporaryImageFast(jpegBytes: ByteArray): String? = withTimeoutOrNull(UPLOAD_TIMEOUT_MS.toLong()) {
+        coroutineScope {
+            val winner = CompletableDeferred<String?>()
+            val j1 = launch(Dispatchers.IO) {
+                tryUploadFreeImage(jpegBytes)?.let { winner.complete(it) }
+            }
+            val j2 = launch(Dispatchers.IO) {
+                tryUploadUguu(jpegBytes)?.let { winner.complete(it) }
+            }
+            launch(Dispatchers.IO) {
+                j1.join()
+                j2.join()
+                if (!winner.isCompleted) {
+                    winner.complete(tryUploadQuAx(jpegBytes))
+                }
+            }
+            val url = winner.await()
+            j1.cancel()
+            j2.cancel()
+            url
+        }
+    }
+
     private fun uploadTemporaryImage(jpegBytes: ByteArray): String? {
         tryUploadFreeImage(jpegBytes)?.let { return it }
         tryUploadUguu(jpegBytes)?.let { return it }
@@ -1487,9 +1515,9 @@ object VisionAdvisorClient {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
-            connectTimeout = TIMEOUT_MS
-            readTimeout = TIMEOUT_MS
-            setRequestProperty("User-Agent", "ZoomBoxCamera/2.2")
+            connectTimeout = UPLOAD_TIMEOUT_MS
+            readTimeout = UPLOAD_TIMEOUT_MS
+            setRequestProperty("User-Agent", "ZoomBoxCamera/3.2")
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         }
         return try {
