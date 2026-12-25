@@ -1549,7 +1549,7 @@ object VisionAdvisorClient {
                     }
                 } else {
                     // Replace stale hardcoded 30mm/35mm in LLM label with the real adaptive focal length
-                    rawLabel.replace(Regex("\b\d{2,3}\s*mm\b", RegexOption.IGNORE_CASE), "${mm}mm")
+                    rawLabel.replace(Regex("""\b\d{2,3}\s*mm\b""", RegexOption.IGNORE_CASE), "${mm}mm")
                 }
                 out.add(
                     AiAngleOption(

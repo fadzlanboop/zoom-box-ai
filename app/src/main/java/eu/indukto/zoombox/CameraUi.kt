@@ -2868,7 +2868,7 @@ fun CameraActiveScreen(
                                             else adaptiveZ
                                         } else ang.zoom
                                         val mm = (23f * newZ + 0.5f).toInt().coerceAtLeast(23)
-                                        val newLabel = ang.label.replace(Regex("\b\d{2,3}\s*mm\b", RegexOption.IGNORE_CASE), "${mm}mm")
+                                        val newLabel = ang.label.replace(Regex("""\b\d{2,3}\s*mm\b""", RegexOption.IGNORE_CASE), "${mm}mm")
                                         ang.copy(box = finalBox, zoom = newZ, label = newLabel)
                                     }
                                     val updatedSub = curSub.copy(box = finalBox, angles = updatedAngles)
