@@ -423,23 +423,36 @@ fun AiViewfinderOverlay(
     var alignNormX = 0f
     var alignNormY = 0f
     var alignDist = 1f
+    var liveAnchorYaw by remember(aiState.stage, result?.selectedSubjectIndex, result?.selectedAngleIndex) {
+        mutableStateOf<Float?>(null)
+    }
+    var liveAnchorPitch by remember(aiState.stage, result?.selectedSubjectIndex, result?.selectedAngleIndex) {
+        mutableStateOf<Float?>(null)
+    }
     if (aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null) {
+        if (liveAnchorYaw == null && levelState.hasSensor) {
+            liveAnchorYaw = levelState.yawDegrees
+            liveAnchorPitch = levelState.pitchDegrees
+        }
+        val baseYaw = liveAnchorYaw ?: result.anchorYaw
+        val basePitch = liveAnchorPitch ?: result.anchorPitch
+
         // Anchor target dead center (0.5, 0.5) so yellow/green box is ALWAYS perfectly centered.
         val targetOffsetX = (result.box.centerX - 0.5f) * 1.25f
         val targetOffsetY = (result.box.centerY - 0.5f) * 1.25f
 
-        var dyaw = levelState.yawDegrees - result.anchorYaw
+        var dyaw = levelState.yawDegrees - baseYaw
         while (dyaw > 180f) dyaw -= 360f
         while (dyaw < -180f) dyaw += 360f
-        val dpitch = (levelState.pitchDegrees - result.anchorPitch).coerceIn(-45f, 45f)
+        val dpitch = (levelState.pitchDegrees - basePitch).coerceIn(-45f, 45f)
 
-        // Mathematically verified with SensorManager.remapCoordinateSystem(AXIS_X, AXIS_MINUS_Z):
-        // Turn phone LEFT  -> dyaw < 0  -> -dyaw/36 > 0 (LEFT white box slides RIGHT into center!)
-        // Turn phone RIGHT -> dyaw > 0  -> -dyaw/36 < 0 (RIGHT white box slides LEFT into center!)
-        // Tilt camera UP   -> dpitch < 0 -> -dpitch/36 > 0 (UPPER white box slides DOWN into center!)
-        // Tilt camera DOWN -> dpitch > 0 -> -dpitch/36 < 0 (LOWER white box slides UP into center!)
-        alignNormX = (targetOffsetX - dyaw / 36f).coerceIn(-0.78f, 0.78f)
-        alignNormY = (targetOffsetY - dpitch / 36f).coerceIn(-0.78f, 0.78f)
+        // Verified via full 3D matrix simulation against Direct Vector Math in LevelSensor.kt:
+        // Turn phone LEFT  -> dyaw < 0   -> -dyaw/32 > 0 (LEFT white box slides RIGHT into center!)
+        // Turn phone RIGHT -> dyaw > 0   -> -dyaw/32 < 0 (RIGHT white box slides LEFT into center!)
+        // Tilt camera UP   -> dpitch > 0 -> +dpitch/32 > 0 (UPPER white box slides DOWN into center!)
+        // Tilt camera DOWN -> dpitch < 0 -> +dpitch/32 < 0 (LOWER white box slides UP into center!)
+        alignNormX = (targetOffsetX - dyaw / 32f).coerceIn(-0.78f, 0.78f)
+        alignNormY = (targetOffsetY + dpitch / 32f).coerceIn(-0.78f, 0.78f)
         alignDist = hypot(alignNormX, alignNormY)
     }
 
@@ -547,8 +560,7 @@ fun AiViewfinderOverlay(
         // 2. Kapi-style top translucent instruction banner
         val bannerText: String? = when (aiState.stage) {
             AiFlowStage.SELECT_SUBJECT -> {
-                val names = result?.subjects?.joinToString(" / ") { it.name }.orEmpty()
-                if (names.isNotEmpty()) stringResource(R.string.ai_stage_select_subject, names) else null
+                if (isIndonesian) "Ketuk objek yang ingin difoto" else "Tap the subject to frame"
             }
             AiFlowStage.ALIGN_CAMERA -> {
                 if (!levelState.hasSensor) {

@@ -2653,7 +2653,7 @@ fun CameraActiveScreen(
         val snapshotProviderRef = remember { mutableStateOf<(() -> Bitmap?)?>(null) }
         var aiFramingState by remember { mutableStateOf(AiFramingUiState()) }
         var ghostState by remember { mutableStateOf(GhostOverlayState()) }
-        val levelState by rememberLevelState(enabled = aiFramingState.stage == AiFlowStage.ALIGN_CAMERA || aiFramingState.stage == AiFlowStage.LOCKED || aiFramingState.showInfoDialog)
+        val levelState by rememberLevelState(enabled = aiFramingState.stage != AiFlowStage.IDLE || aiFramingState.showInfoDialog)
         val aiContext = LocalContext.current
         val loadGhostUri: (android.net.Uri?) -> Unit = { uri ->
             if (uri != null) {
@@ -2743,9 +2743,13 @@ fun CameraActiveScreen(
                                 if (aiFramingState.soundFxEnabled) {
                                     aiScope.launch { AiSoundFx.playTick() }
                                 }
+                                val freshFraming = framing.copy(
+                                    anchorYaw = levelState.yawDegrees,
+                                    anchorPitch = levelState.pitchDegrees
+                                )
                                 aiFramingState.copy(
                                     stage = nextStage,
-                                    result = framing,
+                                    result = freshFraming,
                                     error = null,
                                     showBoxOverlay = true
                                 )

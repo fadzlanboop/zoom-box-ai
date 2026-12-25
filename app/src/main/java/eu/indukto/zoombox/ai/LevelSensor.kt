@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import kotlin.math.abs
+import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.sqrt
 
@@ -65,8 +66,6 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
         }
 
         val rotationMatrix = FloatArray(9)
-        val remappedMatrix = FloatArray(9)
-        val orientation = FloatArray(3)
         var smoothYaw = 0f
         var smoothRoll = 0f
         var smoothPitch = 0f
@@ -89,19 +88,21 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
 
                     if (isRotVec && event.values.size >= 3) {
                         SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-                        // Remap for portrait upright camera holding:
-                        // +X = right edge of phone, -Z = out the BACK camera lens!
-                        // (Using +Z previously made neutral roll/yaw = ±180°, causing wild flips & inverted motion.)
-                        SensorManager.remapCoordinateSystem(
-                            rotationMatrix,
-                            SensorManager.AXIS_X,
-                            SensorManager.AXIS_MINUS_Z,
-                            remappedMatrix
-                        )
-                        SensorManager.getOrientation(remappedMatrix, orientation)
-                        rawYaw = Math.toDegrees(orientation[0].toDouble()).toFloat()
-                        rawPitch = Math.toDegrees(orientation[1].toDouble()).toFloat()
-                        rawRoll = Math.toDegrees(orientation[2].toDouble()).toFloat()
+                        // Direct 3D vector math from rotationMatrix (device -> world ENU):
+                        // Eliminates AOSP remapCoordinateSystem ±180° roll flips & gimbal lock completely!
+                        // Back camera forward vector = -Z_dev = (-R[2], -R[5], -R[8])
+                        val fx = -rotationMatrix[2]
+                        val fy = -rotationMatrix[5]
+                        val fz = -rotationMatrix[8].coerceIn(-1f, 1f)
+                        // yaw: + = turn RIGHT (clockwise), - = turn LEFT (counter-clockwise)
+                        rawYaw = Math.toDegrees(atan2(fx.toDouble(), fy.toDouble())).toFloat()
+                        // pitch: + = tilt camera UP, - = tilt camera DOWN
+                        rawPitch = Math.toDegrees(asin(fz.toDouble())).toFloat()
+                        // roll: World Up in device coords is (R[6], R[7], R[8]); 0° when phone upright at any pitch!
+                        // Flat-lay / overhead guard: when pointing straight down/up (|pitch| > 70°), suppress gimbal roll spin.
+                        rawRoll = if (abs(rawPitch) > 70f) 0f else {
+                            Math.toDegrees(atan2(rotationMatrix[6].toDouble(), rotationMatrix[7].toDouble())).toFloat()
+                        }
                     } else if (event.values.size >= 3) {
                         val ax = event.values[0]
                         val ay = event.values[1]
@@ -111,8 +112,10 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                         val ny = ay / norm
                         val nz = az / norm
                         rawYaw = 0f
-                        rawRoll = Math.toDegrees(atan2(nx.toDouble(), ny.toDouble())).toFloat()
                         rawPitch = Math.toDegrees(atan2(-nz.toDouble(), sqrt((nx * nx + ny * ny).toDouble()))).toFloat()
+                        rawRoll = if (abs(rawPitch) > 70f) 0f else {
+                            Math.toDegrees(atan2(nx.toDouble(), ny.toDouble())).toFloat()
+                        }
                     } else {
                         return
                     }

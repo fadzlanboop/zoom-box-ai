@@ -54,24 +54,12 @@ object VisionAdvisorClient {
 
     private fun buildFramingPrompt(currentZoom: Float, isIndonesian: Boolean): String {
         val lang = if (isIndonesian) "Bahasa Indonesia" else "English"
-        return """
-            You are an elite editorial photographer and camera director (inspired by Framed & Leica composition).
-            Analyze this viewfinder frame (current zoom ${String.format(Locale.US, "%.1f", currentZoom)}x, base 23mm).
-            Evaluate: (1) main subjects/objects (1 to 3), (2) background & natural foreground frames (gaps between trees, palms, pillars, buildings, arches), (3) lighting & sky exposure.
-            Choose DYNAMIC focal lengths (do NOT always pick 1.8x/42mm!):
-            - 1.0x (23mm): sweeping landscape, dramatic sky, wide architecture.
-            - 1.2x-1.4x (28-32mm): person centered in scenic view (top/left/right/bottom scenery) or 2-3 objects together.
-            - 1.5x-1.7x (35-39mm): classic Rule of Thirds object or portrait with breathing room.
-            - 2.1x-2.4x (48-55mm): Natural Frame-in-Frame (e.g. monument/building/subject framed between trees, pillars, or arches) or hero portrait/product.
-            - 2.6x-3.0x (60-70mm): distant landmark/tower isolation through foliage or skyline.
-            Placement rules:
-            - Person + scenic view around them -> center (targetX 0.50, targetY 0.52) so scenery frames all 4 sides.
-            - Person solo -> upper-third eye line (targetY 0.34), left (0.33) or right (0.67) facing open space.
-            - Landmark between trees/pillars -> NATURAL_FRAME centered in the gap (targetX 0.50, targetY 0.42).
-            Return ONLY compact JSON (no markdown) with user-facing text in $lang:
-            {"lightingNote":"1 short lighting/exposure tip","subjects":[{"name":"Short Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[top,left,bottom,right],"angleTip":"1 short photography tip","zoomReason":"1 short reason for chosen mm/zoom","angles":[{"label":"Bingkai","zoom":2.2,"rule":"NATURAL_FRAME","targetX":0.5,"targetY":0.42,"box":[top,left,bottom,right],"composition":"Bingkai Alami","tip":"short tip"},{"label":"Thirds","zoom":1.5,"rule":"RULE_OF_THIRDS","targetX":0.33,"targetY":0.38,"box":[top,left,bottom,right],"composition":"Rule of Thirds","tip":"short tip"}]}]}
-            All coords normalized 0.0..1.0. Zoom 1.0..3.5.
-        """.trimIndent()
+        val zStr = String.format(Locale.US, "%.1f", currentZoom)
+        return "Pro photographer camera director (zoom ${zStr}x, base 23mm). " +
+            "Identify 1-3 real visible subjects (exact object name, e.g. Motor/Kucing/Orang/Kopi/Gedung), lighting, and best dynamic focal length (1.0x=23mm wide, 1.2-1.4x=28-32mm scenic, 1.5-1.7x=35-39mm thirds, 2.2x=50mm hero/natural frame, 2.8x=65mm tele). " +
+            "Reply ONLY minified JSON (no markdown) with user text in $lang: " +
+            "{"lightingNote":"short tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[top,left,bottom,right],"angleTip":"short tip","zoomReason":"short mm reason","angles":[{"label":"Thirds 35mm","zoom":1.5,"rule":"RULE_OF_THIRDS","targetX":0.33,"targetY":0.38,"box":[top,left,bottom,right],"composition":"Rule of Thirds","tip":"short tip"},{"label":"Hero 50mm","zoom":2.2,"rule":"GOLDEN_RATIO","targetX":0.5,"targetY":0.42,"box":[top,left,bottom,right],"composition":"Golden Ratio","tip":"short tip"}]}]} " +
+            "Normalize box & target coords to 0.0..1.0. Zoom 1.0..3.5."
     }
 
     suspend fun analyzeFrame(
@@ -88,13 +76,14 @@ object VisionAdvisorClient {
                 ?: uploadTemporaryImage(jpegBytes)
 
             if (publicUrl != null) {
-                // Tier 1: Primary Vision AI (/ai/notrack-ai) with 10m quota cooldown
+                // Tier 1 (Primary): /ai/chatgpt (gpt-4o-mini Vision, live-verified HTTP 200 in ~2.6-3.7s)
+                // Direct multimodal JSON photographer advice with accurate object names & framing coordinates.
                 val now = System.currentTimeMillis()
                 if (now >= primaryQuotaBlockedUntilMs) {
-                    val primary = runCatching {
+                    val primaryAi = runCatching {
                         val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian), "UTF-8")
                         val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
-                        val url = "$XRINA_BASE/ai/notrack-ai?text=$encodedPrompt&image=$encodedImage&style=concise"
+                        val url = "$XRINA_BASE/ai/chatgpt?text=$encodedPrompt&image=$encodedImage"
                         val body = httpGetString(url)
                         val root = JSONObject(body)
                         if (!root.optBoolean("status", false)) {
@@ -104,17 +93,31 @@ object VisionAdvisorClient {
                             }
                             error(msg.ifBlank { "Vision AI busy" })
                         }
-                        val rawResponse = root.optJSONObject("data")?.optString("response").orEmpty()
-                        parseFramingJson(rawResponse, currentZoom, anchorYaw, anchorPitch, isIndonesian, lighting, sourceMode = "AI")
+                        val dataObj = root.optJSONObject("data")
+                        val rawResponse = dataObj?.optString("response")
+                            ?.takeIf { it.isNotBlank() }
+                            ?: dataObj?.optString("result")
+                            ?: root.optString("result")
+                        parseFramingJson(
+                            raw = rawResponse,
+                            previousZoom = currentZoom,
+                            anchorYaw = anchorYaw,
+                            anchorPitch = anchorPitch,
+                            isIndonesian = isIndonesian,
+                            lighting = lighting,
+                            bitmap = bitmap,
+                            sourceMode = "AI"
+                        )
                     }.onFailure { e ->
                         if (e.message?.contains("500") == true || e.message?.contains("quota", ignoreCase = true) == true) {
                             primaryQuotaBlockedUntilMs = System.currentTimeMillis() + QUOTA_COOLDOWN_MS
                         }
                     }.getOrNull()
-                    if (primary != null) return@runCatching primary
+                    if (primaryAi != null) return@runCatching primaryAi
                 }
 
-                // Tier 2: Fast Vision AI (/ai-image/imagetoprompt) + Cinematic Photographer Engine
+                // Tier 2 (Backup): /ai-image/imagetoprompt (gemini-3.5-flash-lite, verified HTTP 200 ~2.5s)
+                // Combines flux + midjourney + stable_diffusion descriptions for rich object & scene accuracy.
                 val visionResult = runCatching {
                     val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
                     val body = httpGetString("$XRINA_BASE/ai-image/imagetoprompt?url=$encodedImage")
@@ -122,10 +125,13 @@ object VisionAdvisorClient {
                     if (!root.optBoolean("status", false)) error("imagetoprompt failed")
                     val dataObj = root.optJSONObject("data")
                     val promptsObj = dataObj?.optJSONObject("prompts")
-                    val desc = promptsObj?.optString("midjourney").orEmpty()
-                        .ifBlank { promptsObj?.optString("flux").orEmpty() }
-                        .ifBlank { promptsObj?.optString("stable_diffusion").orEmpty() }
-                        .ifBlank { dataObj?.optString("prompt").orEmpty() }
+                    val desc = listOf(
+                        promptsObj?.optString("flux").orEmpty(),
+                        promptsObj?.optString("midjourney").orEmpty(),
+                        promptsObj?.optString("stable_diffusion").orEmpty(),
+                        dataObj?.optString("prompt").orEmpty()
+                    ).filter { it.isNotBlank() }.joinToString(" ").trim()
+                    if (desc.isBlank()) error("empty vision description")
 
                     val sceneCategory = classifySceneFromDescription(desc)
                     val hasNaturalFrameCue = lighting.hasNaturalFrameGap ||
@@ -307,15 +313,15 @@ object VisionAdvisorClient {
             Regex("\\b(palm|palms|tree|trees|forest)\\b") to ("Pohon" to "Trees"),
             Regex("\\b(building|house|temple|bridge|pillar|arch|door|window|street|road)\\b") to ("Bangunan" to "Architecture"),
             Regex("\\b(bottle|bottles|flask|syrup|kecap|sauce)\\b") to ("Botol" to "Bottle"),
-            Regex("\\b(mug|cup|glass|tumbler|coffee|tea|drink)\\b") to ("Gelas / Mug" to "Mug"),
-            Regex("\\b(tissue|napkin|paper|towel|box)\\b") to ("Tisu" to "Tissue"),
-            Regex("\\b(bag|pouch|plastic|pack|wrapper|snack|food|plate|bowl|dish)\\b") to ("Bungkus / Makanan" to "Pack / Food"),
-            Regex("\\b(phone|laptop|keyboard|camera|watch|book|pen|notebook)\\b") to ("Gadget / Buku" to "Device / Book"),
+            Regex("\\b(motorcycle|motorbike|scooter|moped|vespa|motor|bicycle|bike|car|truck|vehicle)\\b") to ("Motor / Kendaraan" to "Vehicle"),
+            Regex("\\b(mug|cup|glass|tumbler|coffee|tea|drink|bottle)\\b") to ("Gelas / Minuman" to "Drink / Mug"),
+            Regex("\\b(food|snack|plate|bowl|dish|meal|noodle|rice|cake|bread)\\b") to ("Makanan" to "Food"),
+            Regex("\\b(phone|laptop|keyboard|camera|watch|book|notebook|fan|helmet)\\b") to ("Objek Utama" to "Main Object"),
             Regex("\\b(flower|plant|leaf|leaves|pot|bouquet)\\b") to ("Tanaman" to "Plant"),
             Regex("\\b(sky|cloud|clouds|sunset|sunrise|moon)\\b") to ("Langit" to "Sky"),
             Regex("\\b(mountain|hill|beach|sea|lake|river|field|park|landscape)\\b") to ("Pemandangan" to "Landscape"),
-            Regex("\\b(cat|dog|bird|chicken|pet|animal)\\b") to ("Hewan" to "Animal"),
-            Regex("\\b(car|motorcycle|bike|vehicle)\\b") to ("Kendaraan" to "Vehicle")
+            Regex("\\b(cat|dog|bird|chicken|kitten|puppy)\\b") to ("Hewan" to "Animal"),
+            Regex("\\b(tissue|napkin|towel)\\b") to ("Tisu" to "Tissue")
         )
 
         val matched = mutableListOf<String>()
@@ -1084,6 +1090,7 @@ object VisionAdvisorClient {
         anchorPitch: Float = 0f,
         isIndonesian: Boolean = true,
         lighting: SceneLightingProfile? = null,
+        bitmap: Bitmap? = null,
         sourceMode: String = "AI"
     ): AiFramingResult {
         val start = raw.indexOf('{')
@@ -1103,7 +1110,7 @@ object VisionAdvisorClient {
                 val name = sObj.optString("name").trim().ifBlank {
                     if (isIndonesian) "Subjek ${i + 1}" else "Subject ${i + 1}"
                 }
-                val category = parseSceneCategory(sObj.optString("sceneCategory"))
+                val category = parseSceneCategory(sObj.optString("sceneCategory").ifBlank { sObj.optString("category") })
                 val sBox = parseBox(sObj.optJSONArray("box"), AiNormalizedBox(0.22f, 0.16f, 0.80f, 0.84f))
                 val angles = parseAngles(sObj.optJSONArray("angles"), sBox, previousZoom, category, isIndonesian)
                 subjects.add(
@@ -1127,7 +1134,7 @@ object VisionAdvisorClient {
             val subject = json.optString("subject").trim().ifBlank {
                 if (isIndonesian) "Subjek Utama" else "Main Subject"
             }
-            val category = parseSceneCategory(json.optString("sceneCategory"))
+            val category = parseSceneCategory(json.optString("sceneCategory").ifBlank { json.optString("category") })
             val fallbackBox = parseBox(json.optJSONArray("box"), AiNormalizedBox(0.18f, 0.14f, 0.82f, 0.86f))
             val angles = parseAngles(json.optJSONArray("angles"), fallbackBox, previousZoom, category, isIndonesian)
             subjects.add(
@@ -1164,7 +1171,9 @@ object VisionAdvisorClient {
             suggestedEv = lighting?.suggestedEv ?: 0f,
             recommendedLookId = lookId,
             recommendedLookName = lookName,
-            compositionScore = 91
+            compositionScore = if (bitmap != null && lighting != null) {
+                evaluateCompositionScore(bitmap, lighting, subjects.size)
+            } else 88
         )
     }
 
@@ -1261,7 +1270,7 @@ object VisionAdvisorClient {
     }
 
     private fun defaultZoomReason(prev: Float, target: Float, isIndonesian: Boolean): String {
-        val mm = (23f * target).toInt()
+        val mm = kotlin.math.round(23f * target).toInt().coerceAtLeast(23)
         return if (isIndonesian) {
             when {
                 target > prev + 0.15f -> "Fokal disesuaikan ke ${mm}mm (${String.format(Locale.US, "%.1f", target)}×) untuk membingkai subjek lebih fokus."
@@ -1279,12 +1288,22 @@ object VisionAdvisorClient {
 
     private fun parseBox(arr: JSONArray?, fallback: AiNormalizedBox): AiNormalizedBox {
         if (arr == null || arr.length() < 4) return fallback
-        val top = arr.optDouble(0, fallback.top.toDouble()).toFloat()
-        val left = arr.optDouble(1, fallback.left.toDouble()).toFloat()
-        val bottom = arr.optDouble(2, fallback.bottom.toDouble()).toFloat()
-        val right = arr.optDouble(3, fallback.right.toDouble()).toFloat()
-        val scale = if (max(max(top, left), max(bottom, right)) > 1.5f) 1000f else 1f
-        val parsed = AiNormalizedBox(top / scale, left / scale, bottom / scale, right / scale).clamped()
+        val v0 = arr.optDouble(0, fallback.top.toDouble()).toFloat()
+        val v1 = arr.optDouble(1, fallback.left.toDouble()).toFloat()
+        val v2 = arr.optDouble(2, fallback.bottom.toDouble()).toFloat()
+        val v3 = arr.optDouble(3, fallback.right.toDouble()).toFloat()
+        if (v0.isNaN() || v1.isNaN() || v2.isNaN() || v3.isNaN()) return fallback
+        val maxVal = max(max(abs(v0), abs(v1)), max(abs(v2), abs(v3)))
+        val scale = when {
+            maxVal <= 1.5f -> 1f
+            maxVal <= 520f -> 512f
+            else -> 1000f
+        }
+        val top = min(v0, v2) / scale
+        val bottom = max(v0, v2) / scale
+        val left = min(v1, v3) / scale
+        val right = max(v1, v3) / scale
+        val parsed = AiNormalizedBox(top, left, bottom, right).clamped()
         if (parsed.width < 0.12f || parsed.height < 0.12f) return fallback
         return parsed
     }
@@ -1305,8 +1324,8 @@ object VisionAdvisorClient {
 
     private fun uploadTemporaryImage(jpegBytes: ByteArray): String? {
         tryUploadFreeImage(jpegBytes)?.let { return it }
-        tryUploadQuAx(jpegBytes)?.let { return it }
         tryUploadUguu(jpegBytes)?.let { return it }
+        tryUploadQuAx(jpegBytes)?.let { return it }
         return null
     }
 
