@@ -74,7 +74,7 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
         var lastYaw = 0f
         var lastPitch = 0f
         var lastRoll = 0f
-        val alpha = 0.22f
+        val alpha = 0.34f
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
@@ -138,10 +138,10 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                     }
 
                     val nowNs = event.timestamp
-                    val movedEnough = abs(smoothYaw - lastYaw) >= 0.55f ||
-                        abs(smoothPitch - lastPitch) >= 0.55f ||
-                        abs(smoothRoll - lastRoll) >= 0.65f
-                    if (lastEmitNs == 0L || (nowNs - lastEmitNs >= 32_000_000L && movedEnough)) {
+                    val movedEnough = abs(smoothYaw - lastYaw) >= 0.20f ||
+                        abs(smoothPitch - lastPitch) >= 0.20f ||
+                        abs(smoothRoll - lastRoll) >= 0.25f
+                    if (lastEmitNs == 0L || (nowNs - lastEmitNs >= 16_000_000L && movedEnough)) {
                         lastEmitNs = nowNs
                         lastYaw = smoothYaw
                         lastPitch = smoothPitch

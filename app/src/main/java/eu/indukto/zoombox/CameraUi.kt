@@ -2778,19 +2778,15 @@ fun CameraActiveScreen(
                                     anchorYaw = levelState.yawDegrees,
                                     anchorPitch = levelState.pitchDegrees
                                 )
-                                if (freshFraming.subjects.size > 1) {
-                                    if (aiFramingState.soundFxEnabled) {
-                                        aiScope.launch { AiSoundFx.playTick() }
-                                    }
-                                    aiFramingState = aiFramingState.copy(
-                                        stage = AiFlowStage.SELECT_SUBJECT,
-                                        result = freshFraming,
-                                        error = null,
-                                        showBoxOverlay = true
-                                    )
-                                } else {
-                                    applyAiRecommendation(freshFraming)
+                                if (aiFramingState.soundFxEnabled) {
+                                    aiScope.launch { AiSoundFx.playTick() }
                                 }
+                                aiFramingState = aiFramingState.copy(
+                                    stage = AiFlowStage.ALIGN_CAMERA,
+                                    result = freshFraming,
+                                    error = null,
+                                    showBoxOverlay = true
+                                )
                             },
                             onFailure = {
                                 aiFramingState = aiFramingState.copy(

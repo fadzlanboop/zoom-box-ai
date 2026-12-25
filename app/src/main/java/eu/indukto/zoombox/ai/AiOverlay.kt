@@ -486,8 +486,8 @@ fun AiViewfinderOverlay(
         // Turn phone RIGHT -> dyaw > 0   -> -dyaw/32 < 0 (RIGHT white box slides LEFT into center!)
         // Tilt camera UP   -> dpitch > 0 -> +dpitch/32 > 0 (UPPER white box slides DOWN into center!)
         // Tilt camera DOWN -> dpitch < 0 -> +dpitch/32 < 0 (LOWER white box slides UP into center!)
-        alignNormX = (targetOffsetX - dyaw / 32f).coerceIn(-0.78f, 0.78f)
-        alignNormY = (targetOffsetY + dpitch / 32f).coerceIn(-0.78f, 0.78f)
+        alignNormX = (targetOffsetX - dyaw / 16f).coerceIn(-0.85f, 0.85f)
+        alignNormY = (targetOffsetY + dpitch / 16f).coerceIn(-0.85f, 0.85f)
         alignDist = hypot(alignNormX, alignNormY)
     }
 
@@ -496,7 +496,7 @@ fun AiViewfinderOverlay(
     var hasLockedThisStage by remember(aiState.stage, result) { mutableStateOf(false) }
     LaunchedEffect(isInsideTarget, hasLockedThisStage) {
         if (isInsideTarget && !hasLockedThisStage) {
-            delay(420)
+            delay(320)
             hasLockedThisStage = true
             onAlignedLock()
         }
@@ -618,8 +618,20 @@ fun AiViewfinderOverlay(
             AiFlowStage.ALIGN_CAMERA -> {
                 if (!levelState.hasSensor) {
                     stringResource(R.string.ai_stage_align_no_sensor)
+                } else if (isInsideTarget) {
+                    if (isIndonesian) "Pas! Tahan sebentar..." else "Centered! Hold steady..."
+                } else if (abs(alignNormX) >= abs(alignNormY)) {
+                    if (alignNormX < 0f) {
+                        if (isIndonesian) "← Geser HP ke kiri" else "← Pan camera left"
+                    } else {
+                        if (isIndonesian) "→ Geser HP ke kanan" else "→ Pan camera right"
+                    }
                 } else {
-                    if (isIndonesian) "Satukan kotak putih ke kuning" else "Align white box into yellow"
+                    if (alignNormY < 0f) {
+                        if (isIndonesian) "↑ Arahkan HP ke atas" else "↑ Tilt camera up"
+                    } else {
+                        if (isIndonesian) "↓ Arahkan HP ke bawah" else "↓ Tilt camera down"
+                    }
                 }
             }
             AiFlowStage.LOCKED -> {
@@ -744,8 +756,8 @@ fun AiViewfinderOverlay(
                 // Dead-center yellow/green target box (matches user requirement exactly)
                 val tx = size.width * 0.5f
                 val ty = size.height * 0.5f
-                val maxTravelX = size.width * 0.24f
-                val maxTravelY = size.height * 0.20f
+                val maxTravelX = size.width * 0.32f
+                val maxTravelY = size.height * 0.28f
 
                 // Subtle 3x3 photographer reference grid in Stage 2
                 val gridCol = Color.White.copy(alpha = 0.16f)
