@@ -2272,9 +2272,11 @@ private fun LiveViewfinderPreview(
     onFlingFired: (direction: Int) -> Unit,
     onZoomTick: () -> Unit,
     onZoomOvershoot: (Float) -> Unit,
-    onSnapshotProviderReady: ((() -> Bitmap?) -> Unit)? = null
+    onSnapshotProviderReady: ((() -> Bitmap?) -> Unit)? = null,
+    onCameraReady: ((androidx.camera.core.Camera?) -> Unit)? = null
 ) {
     val exposure by viewModel.exposure.collectAsState()
+    val hardwareProfile by viewModel.hardwareProfile.collectAsState()
     val temperature by viewModel.temperature.collectAsState()
     val tint by viewModel.tint.collectAsState()
 
@@ -2431,7 +2433,10 @@ private fun LiveViewfinderPreview(
         onSnapshotProviderReady = onSnapshotProviderReady,
         onAvailableFocalLengths = { viewModel.setAvailableFocalLengths(it) },
         imageCaptureProvider = onImageCapture,
-        onLensCatalogReady = { result -> viewModel.setLensCatalogResult(result) }
+        onLensCatalogReady = { result -> viewModel.setLensCatalogResult(result) },
+        onCameraReady = onCameraReady,
+        preferLogicalForOpticalZoom = hardwareProfile.preferLogicalMultiCamOpticalZoom,
+        allowHighQualityStillIsp = hardwareProfile.supportsHighQualityStillIsp
     )
 }
 
@@ -2454,6 +2459,7 @@ fun CameraActiveScreen(
     // leaf scopes instead (gesture code reads live .value, no subscription).
     val flashMode by viewModel.flashMode.collectAsState()
     val isFrontCamera by viewModel.isFrontCamera.collectAsState()
+    val hardwareProfile by viewModel.hardwareProfile.collectAsState()
     // Full-screen white illumination for the front camera. One state gates
     // the shutter and shows the overlay.
     var screenFlashActive by remember { mutableStateOf(false) }
@@ -2555,6 +2561,7 @@ fun CameraActiveScreen(
 
     val mainExecutor = ContextCompat.getMainExecutor(context)
     var activeImageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var activeCamera by remember { mutableStateOf<androidx.camera.core.Camera?>(null) }
     val coroutineScope = rememberCoroutineScope()
     var timerCountdown by remember { mutableStateOf(-1) }
 
@@ -2663,9 +2670,12 @@ fun CameraActiveScreen(
         var aiFramingState by remember { mutableStateOf(AiFramingUiState()) }
         var ghostState by remember { mutableStateOf(GhostOverlayState()) }
         var beforeScanBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-        val subjectTracker = remember { AiSubjectTracker() }
-        val levelState by rememberLevelState(enabled = aiFramingState.stage != AiFlowStage.IDLE || aiFramingState.showInfoDialog)
         val aiContext = LocalContext.current
+        val subjectTracker = remember(aiContext) { AiSubjectTracker(aiContext.applicationContext) }
+        androidx.compose.runtime.DisposableEffect(subjectTracker) {
+            onDispose { subjectTracker.close() }
+        }
+        val levelState by rememberLevelState(enabled = aiFramingState.stage != AiFlowStage.IDLE || aiFramingState.showInfoDialog)
         val loadGhostUri: (android.net.Uri?) -> Unit = { uri ->
             if (uri != null) {
                 aiScope.launch(Dispatchers.IO) {
@@ -2744,8 +2754,32 @@ fun CameraActiveScreen(
                 successToast = null
             )
         }
+        fun isInternetAvailable(): Boolean {
+            return runCatching {
+                val cm = aiContext.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                    ?: return false
+                val activeNet = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(activeNet) ?: return false
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }.getOrDefault(false)
+        }
         val runAiAnalyze: (androidx.compose.ui.geometry.Offset?) -> Unit = { tapped ->
             if (!aiFramingState.isLoading) {
+                if (!isInternetAvailable()) {
+                    val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    aiFramingState = aiFramingState.copy(
+                        stage = AiFlowStage.IDLE,
+                        tappedPoint = null,
+                        error = if (isId) {
+                            "Koneksi internet mati. Fitur AI Guide & Pemburu Bingkai membutuhkan internet agar bisa menganalisis subjek dan bingkai secara maksimal. Silakan nyalakan Wi-Fi atau data seluler lalu coba lagi."
+                        } else {
+                            "No internet connection. AI Guide & Frame Hunter require an active internet connection to analyze subjects and frames accurately. Please turn on Wi-Fi or mobile data and try again."
+                        },
+                        showInfoDialog = true
+                    )
+                } else {
                 subjectTracker.reset()
                 aiFramingState = aiFramingState.copy(
                     stage = AiFlowStage.SCANNING,
@@ -2754,6 +2788,8 @@ fun CameraActiveScreen(
                     tappedPoint = tapped,
                     trackedCenterX = null,
                     trackedCenterY = null,
+                    trackedWidth = null,
+                    trackedHeight = null,
                     appliedLookId = null
                 )
                 val currentZoomNow = viewModel.digitalZoomRatio.value
@@ -2781,9 +2817,13 @@ fun CameraActiveScreen(
                         }
                         val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
                         val learnedHint = AiLearningMemory.buildPromptStyleHint(aiContext)
+                        // On a fresh AI button press (no detail tap), always inspect the full 1.0x
+                        // wide frame so switching from a far subject to a close subject (motorcycle,
+                        // fan, person) immediately sees the whole subject and expands the white box!
+                        val scanZoomContext = if (tapped == null) 1.0f else currentZoomNow
                         val res = VisionAdvisorClient.analyzeFrame(
                             bitmap = snap,
-                            currentZoom = currentZoomNow,
+                            currentZoom = scanZoomContext,
                             anchorYaw = snapYaw,
                             anchorPitch = snapPitch,
                             isIndonesian = isId,
@@ -2795,17 +2835,69 @@ fun CameraActiveScreen(
                         )
                         res.fold(
                             onSuccess = { framing ->
-                                val freshFraming = framing.copy(
-                                    anchorYaw = levelState.yawDegrees,
-                                    anchorPitch = levelState.pitchDegrees
-                                )
-                                runCatching { subjectTracker.initialize(snap, freshFraming.box) }
+                                // If the user tapped a specific subject, guarantee the box & tracker anchor
+                                // right on the tapped point (preventing AI box drift onto background roof/floor)
+                                // and scale zoom automatically for distant/small tapped subjects!
+                                val anchoredFraming = if (tapped != null && framing.subjects.isNotEmpty()) {
+                                    val tx = tapped.x.coerceIn(0.08f, 0.92f)
+                                    val ty = tapped.y.coerceIn(0.08f, 0.92f)
+                                    val selIdx = framing.selectedSubjectIndex.coerceIn(0, framing.subjects.lastIndex)
+                                    val curSub = framing.subjects[selIdx]
+                                    val cb = curSub.box
+                                    val tapInside = tx >= cb.left - 0.08f && tx <= cb.right + 0.08f &&
+                                        ty >= cb.top - 0.08f && ty <= cb.bottom + 0.08f
+                                    val tapDist = kotlin.math.hypot((cb.centerX - tx).toDouble(), (cb.centerY - ty).toDouble()).toFloat()
+                                    val finalBox = if (tapInside && tapDist <= 0.16f) {
+                                        cb
+                                    } else {
+                                        val w = cb.width.coerceIn(0.14f, 0.26f)
+                                        val h = cb.height.coerceIn(0.15f, 0.28f)
+                                        eu.indukto.zoombox.ai.AiNormalizedBox(
+                                            top = (ty - h * 0.5f).coerceIn(0.04f, 0.96f - h),
+                                            left = (tx - w * 0.5f).coerceIn(0.04f, 0.96f - w),
+                                            bottom = (ty + h * 0.5f).coerceIn(0.04f + h, 0.96f),
+                                            right = (tx + w * 0.5f).coerceIn(0.04f + w, 0.96f)
+                                        ).clamped()
+                                    }
+                                    val adaptiveZ = VisionAdvisorClient.computeDistanceAdaptiveZoom(finalBox, curSub.sceneCategory)
+                                    val updatedAngles = curSub.angles.mapIndexed { idx, ang ->
+                                        val newZ = if (idx == 0) {
+                                            val span = kotlin.math.max(finalBox.width, finalBox.height)
+                                            if (span < 0.30f) kotlin.math.max(ang.zoom, adaptiveZ).coerceIn(1.0f, 4.2f)
+                                            else if (span > 0.58f) kotlin.math.min(ang.zoom, adaptiveZ).coerceIn(1.0f, 1.4f)
+                                            else adaptiveZ
+                                        } else ang.zoom
+                                        val mm = (23f * newZ + 0.5f).toInt().coerceAtLeast(23)
+                                        val newLabel = ang.label.replace(Regex("\b\d{2,3}\s*mm\b", RegexOption.IGNORE_CASE), "${mm}mm")
+                                        ang.copy(box = finalBox, zoom = newZ, label = newLabel)
+                                    }
+                                    val updatedSub = curSub.copy(box = finalBox, angles = updatedAngles)
+                                    val newSubs = framing.subjects.toMutableList().apply { this[selIdx] = updatedSub }
+                                    framing.copy(
+                                        subjects = newSubs,
+                                        anchorYaw = levelState.yawDegrees,
+                                        anchorPitch = levelState.pitchDegrees
+                                    )
+                                } else {
+                                    framing.copy(
+                                        anchorYaw = levelState.yawDegrees,
+                                        anchorPitch = levelState.pitchDegrees
+                                    )
+                                }
+                                runCatching { subjectTracker.initialize(snap, anchoredFraming.box) }
                                 if (aiFramingState.soundFxEnabled) {
                                     aiScope.launch { AiSoundFx.playTick() }
                                 }
+                                if (aiFramingState.autoZoomEnabled && !isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
+                                    runCatching { viewModel.setZoom(anchoredFraming.suggestedZoom.coerceIn(1.0f, 4.2f)) }
+                                }
                                 aiFramingState = aiFramingState.copy(
                                     stage = AiFlowStage.ALIGN_CAMERA,
-                                    result = freshFraming,
+                                    result = anchoredFraming,
+                                    trackedCenterX = anchoredFraming.box.centerX,
+                                    trackedCenterY = anchoredFraming.box.centerY,
+                                    trackedWidth = anchoredFraming.box.width,
+                                    trackedHeight = anchoredFraming.box.height,
                                     error = null,
                                     showBoxOverlay = true,
                                     tappedPoint = null
@@ -2822,17 +2914,21 @@ fun CameraActiveScreen(
                         )
                     }
                 }
+                }
             }
         }
         val triggerAiAnalyze: () -> Unit = { runAiAnalyze(null) }
 
-        // Lightweight 3Hz on-device subject tracking during ALIGN_CAMERA / LOCKED
+        // Live ~18Hz hybrid neural (ML Kit) + visual subject & distance-scale tracking
         LaunchedEffect(aiFramingState.stage, aiFramingState.result) {
             if (aiFramingState.stage != AiFlowStage.ALIGN_CAMERA && aiFramingState.stage != AiFlowStage.LOCKED) {
                 return@LaunchedEffect
             }
+            val initialAiZoom = viewModel.digitalZoomRatio.value.coerceIn(1.0f, 4.2f)
+            var lastAutoZoom = initialAiZoom
+            var userOverrodeZoom = false
             while (true) {
-                kotlinx.coroutines.delay(110)
+                kotlinx.coroutines.delay(55)
                 val liveSnap = snapshotProviderRef.value?.invoke() ?: continue
                 val tracked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     runCatching { subjectTracker.track(liveSnap) }.getOrNull()
@@ -2840,8 +2936,25 @@ fun CameraActiveScreen(
                 if (tracked != null) {
                     aiFramingState = aiFramingState.copy(
                         trackedCenterX = tracked.centerX,
-                        trackedCenterY = tracked.centerY
+                        trackedCenterY = tracked.centerY,
+                        trackedWidth = tracked.boxWidth,
+                        trackedHeight = tracked.boxHeight
                     )
+                    // Live distance-adaptive ZoomBox: if user walks closer (scaleRatio > 1),
+                    // white box smoothly expands back toward 1.0x; if stepping away, it tightens.
+                    // Immediately yields if user manually pinches the zoom wheel.
+                    val currentLiveZoom = viewModel.digitalZoomRatio.value
+                    if (kotlin.math.abs(currentLiveZoom - lastAutoZoom) > 0.22f) {
+                        userOverrodeZoom = true
+                    }
+                    if (!userOverrodeZoom && !isFrontCamera && selectedLensRole == LensRole.PRIMARY && tracked.confidence >= 0.58f) {
+                        val targetLiveZoom = (initialAiZoom / tracked.scaleRatio.coerceIn(0.50f, 3.0f)).coerceIn(1.0f, 4.2f)
+                        val steppedZoom = (lastAutoZoom + (targetLiveZoom - lastAutoZoom) * 0.35f).coerceIn(1.0f, 4.2f)
+                        if (kotlin.math.abs(steppedZoom - lastAutoZoom) >= 0.06f) {
+                            lastAutoZoom = steppedZoom
+                            runCatching { viewModel.setZoom(steppedZoom) }
+                        }
+                    }
                 }
             }
         }
@@ -2891,6 +3004,7 @@ fun CameraActiveScreen(
                 !isFrontCamera && selectedLensRole == LensRole.PRIMARY,
             activeLut = previewLut,
             onImageCapture = { activeImageCapture = it },
+            onCameraReady = { activeCamera = it },
             onFlingFired = { direction ->
                 viewModel.cycleLook(direction)
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -3535,58 +3649,94 @@ fun CameraActiveScreen(
                 val captureDevice = activeImageCapture
                 if (captureDevice != null) {
                     viewModel.beginCapture()
-                    triggerImageCapture(
-                        context = context,
-                        imageCapture = captureDevice,
-                        executor = mainExecutor,
-                        // Sensor-tracked physical rotation — under the portrait
-                        // lock Display.getRotation() is pinned to ROTATION_0.
-                        targetRotation = viewModel.physicalRotation.value,
-                        onCaptured = { rawFile ->
-                            viewModel.processAndSavePhoto(
-                                context = context,
-                                rawFile = rawFile,
-                                boxWidthFraction = captureBoxFraction.floatValue,
-                                screenWidth = totalWidth.value,
-                                screenHeight = totalHeight.value,
-                                captureFocalLength = effectiveFocalLength,
-                                captureLensNativeFocalMm = nativeFocalForCrop
-                            )
-                            // After capturing an AI-framed shot, automatically return zoom to 1.0x (wide 23mm)
-                            // and clear the active overlay so the next AI scan sees the full wide scene
-                            // (while preserving `result` for Post-Capture AI Review & EXIF Frame).
-                            val wasAiActive = aiFramingState.stage == AiFlowStage.LOCKED ||
-                                aiFramingState.stage == AiFlowStage.ALIGN_CAMERA ||
-                                aiFramingState.showBoxOverlay
-                            if (wasAiActive) {
-                                subjectTracker.reset()
-                                if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
-                                    runCatching { viewModel.setZoom(1.0f) }
+                    val hwCam = activeCamera
+                    val desiredHwZoom = (effectiveFocalLength.toFloat() / (nativeFocalForCrop ?: 23f)).coerceAtLeast(1.0f)
+                    val maxHwZoom = hwCam?.cameraInfo?.zoomState?.value?.maxZoomRatio ?: 1.0f
+                    val appliedHwZoom = desiredHwZoom.coerceIn(1.0f, maxHwZoom.coerceAtLeast(1.0f))
+                    val useHardwareZoom = !isFrontCamera &&
+                        selectedLensRole == LensRole.PRIMARY &&
+                        hwCam != null &&
+                        desiredHwZoom > 1.06f &&
+                        appliedHwZoom > 1.06f
+                    val opticalTeleThreshold = hardwareProfile.opticalTeleZoomRatio
+                    val engagesOpticalTele = opticalTeleThreshold != null && appliedHwZoom >= opticalTeleThreshold * 0.92f
+                    val capturedBoxFrac = captureBoxFraction.floatValue
+                    val capturedFocal = effectiveFocalLength
+                    val capturedScreenW = totalWidth.value
+                    val capturedScreenH = totalHeight.value
+                    val capturedRot = viewModel.physicalRotation.value
+
+                    val fireCapture: (Boolean) -> Unit = { hwZoomed ->
+                        triggerImageCapture(
+                            context = context,
+                            imageCapture = captureDevice,
+                            executor = mainExecutor,
+                            targetRotation = capturedRot,
+                            onCaptured = { rawFile ->
+                                if (hwZoomed) {
+                                    runCatching { hwCam?.cameraControl?.setZoomRatio(1.0f) }
                                 }
-                                if (kotlin.math.abs(aiFramingState.result?.suggestedEv ?: 0f) >= 0.2f) {
-                                    runCatching { viewModel.setExposure(0f) }
-                                }
-                                aiFramingState = aiFramingState.copy(
-                                    stage = AiFlowStage.IDLE,
-                                    showBoxOverlay = false,
-                                    tappedPoint = null,
-                                    trackedCenterX = null,
-                                    trackedCenterY = null
+                                viewModel.processAndSavePhoto(
+                                    context = context,
+                                    rawFile = rawFile,
+                                    boxWidthFraction = capturedBoxFrac,
+                                    screenWidth = capturedScreenW,
+                                    screenHeight = capturedScreenH,
+                                    captureFocalLength = capturedFocal,
+                                    captureLensNativeFocalMm = nativeFocalForCrop,
+                                    hardwareZoomApplied = hwZoomed,
+                                    appliedHardwareZoomRatio = if (hwZoomed) appliedHwZoom else 1.0f
                                 )
+                                val wasAiActive = aiFramingState.stage == AiFlowStage.LOCKED ||
+                                    aiFramingState.stage == AiFlowStage.ALIGN_CAMERA ||
+                                    aiFramingState.showBoxOverlay
+                                if (wasAiActive) {
+                                    subjectTracker.reset()
+                                    if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
+                                        runCatching { viewModel.setZoom(1.0f) }
+                                    }
+                                    if (kotlin.math.abs(aiFramingState.result?.suggestedEv ?: 0f) >= 0.2f) {
+                                        runCatching { viewModel.setExposure(0f) }
+                                    }
+                                    aiFramingState = aiFramingState.copy(
+                                        stage = AiFlowStage.IDLE,
+                                        showBoxOverlay = false,
+                                        tappedPoint = null,
+                                        trackedCenterX = null,
+                                        trackedCenterY = null,
+                                        trackedWidth = null,
+                                        trackedHeight = null
+                                    )
+                                }
+                            },
+                            onCaptureError = { exc ->
+                                if (hwZoomed) {
+                                    runCatching { hwCam?.cameraControl?.setZoomRatio(1.0f) }
+                                }
+                                Log.e("CameraActiveScreen", "Capture failed", exc)
+                                viewModel.endCapture()
                             }
-                        },
-                        onCaptureError = { exc ->
-                            // Without this, a CameraX failure would leave
-                            // captureInFlight stuck true forever and lock the
-                            // shutter out until the next lens flip. The
-                            // success path doesn't need an explicit reset —
-                            // `processAndSavePhoto` does it as its first
-                            // line so the shutter snaps back the moment the
-                            // hardware delivers the image.
-                            Log.e("CameraActiveScreen", "Capture failed", exc)
-                            viewModel.endCapture()
+                        )
+                    }
+
+                    if (useHardwareZoom) {
+                        // Engage true hardware in-sensor zoom + multi-frame ISP HDR right at shutter press
+                        // so 2x-5x shots capture FULL 12MP (4000x3000) hardware detail instead of a tiny 1MP crop!
+                        aiScope.launch {
+                            val zoomedOk = runCatching {
+                                hwCam?.cameraControl?.setZoomRatio(appliedHwZoom)
+                                true
+                            }.getOrDefault(false)
+                            if (zoomedOk) {
+                                // Optical telephoto lens handoff needs slightly longer AF/AE settle (~240ms)
+                                // than in-sensor 2x crop (~160ms).
+                                kotlinx.coroutines.delay(if (engagesOpticalTele) 240L else 160L)
+                            }
+                            fireCapture(zoomedOk)
                         }
-                    )
+                    } else {
+                        fireCapture(false)
+                    }
                 }
             }
         }

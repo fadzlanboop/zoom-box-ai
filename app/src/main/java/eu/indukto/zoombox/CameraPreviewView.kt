@@ -244,7 +244,10 @@ fun CameraPreviewView(
     onAvailableFocalLengths: (List<Float>) -> Unit,
     imageCaptureProvider: (ImageCapture) -> Unit,
     onLensCatalogReady: ((LensCatalog.CatalogResult) -> Unit)? = null,
-    onSnapshotProviderReady: ((() -> Bitmap?) -> Unit)? = null
+    onSnapshotProviderReady: ((() -> Bitmap?) -> Unit)? = null,
+    onCameraReady: ((Camera?) -> Unit)? = null,
+    preferLogicalForOpticalZoom: Boolean = false,
+    allowHighQualityStillIsp: Boolean = true
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -304,15 +307,15 @@ fun CameraPreviewView(
     // the stock CameraX surface: opening the camera on GL before it has ever
     // streamed left the launch viewfinder black, so the swap happens on the
     // first graded look instead (covered by the still frame below).
-    var glMounted by remember { mutableStateOf(false) }
-    LaunchedEffect(lutPreviewView) {
+    var forceStockFallback by remember { mutableStateOf(false) }
+    val effectiveFiltered = useFilteredPreview && !forceStockFallback
+    var glMounted by remember { mutableStateOf(effectiveFiltered) }
+    LaunchedEffect(lutPreviewView, effectiveFiltered) {
         if (!glMounted) {
-            delay(GL_MOUNT_DELAY_MS)
+            if (!effectiveFiltered) delay(GL_MOUNT_DELAY_MS)
             glMounted = true
         }
     }
-    var forceStockFallback by remember { mutableStateOf(false) }
-    val effectiveFiltered = useFilteredPreview && !forceStockFallback
     val activeSurfaceProvider = if (effectiveFiltered) {
         lutPreviewView.surfaceProvider
     } else {
@@ -396,6 +399,7 @@ fun CameraPreviewView(
     val previewManager = remember { PreviewSessionManager(context, lifecycleOwner) }
 
     LaunchedEffect(activeImageCapture) { imageCaptureProvider(activeImageCapture) }
+    LaunchedEffect(camera) { onCameraReady?.invoke(camera) }
 
     // ── Standby recovery: black viewfinder after screen-off / background ──
     // After standby the activity goes STOP → START and the app used to rely
@@ -531,6 +535,8 @@ fun CameraPreviewView(
         isRawCapturing,
         previewPaused,
         catalogHolder.value,
+        preferLogicalForOpticalZoom,
+        allowHighQualityStillIsp,
         resumeRebindTick,
         glRecoveryTick.value
     ) {
@@ -592,7 +598,9 @@ fun CameraPreviewView(
                         physicalCameraId = targetProfile.physicalCameraId,
                         surfaceProvider = activeSurfaceProvider,
                         flashMode = flashMode,
-                        extension = activeExtension
+                        extension = activeExtension,
+                        preferLogicalForOpticalZoom = preferLogicalForOpticalZoom && selectedLensRole == LensRole.PRIMARY,
+                        allowHighQualityStillIsp = allowHighQualityStillIsp
                     )
                 } else null
 
@@ -654,17 +662,23 @@ fun CameraPreviewView(
             lutPreviewView.armFirstFrame()
         }
     }
-    LaunchedEffect(boundRouteFiltered, glRebindAttempted, forceStockFallback, isFrontCamera, selectedLensRole, previewPaused, isRawCapturing) {
-        if (boundRouteFiltered == true && !forceStockFallback && !previewPaused && !isRawCapturing) {
-            // Tier 1 (900ms): recover once if OEM HAL stalled in-place surface swap.
-            // Tier 2 (+1400ms): cleanly fall back to stock PreviewView so viewfinder NEVER stays black.
+    LaunchedEffect(boundRouteFiltered, glMounted, glRebindAttempted, forceStockFallback, isFrontCamera, selectedLensRole, previewPaused, isRawCapturing) {
+        if (boundRouteFiltered == true && glMounted && !forceStockFallback && !previewPaused && !isRawCapturing) {
+            // Tier 1 (1600ms after GL is mounted): allow full cold EGL + HAL warmup before intervening.
+            // Tier 2 (+2200ms): cleanly fall back to stock PreviewView with full rebind so viewfinder NEVER stays black.
             val startMark = android.os.SystemClock.uptimeMillis()
-            delay(if (!glRebindAttempted) 900L else 1400L)
-            val hasRecentGlFrame = glFirstFrameArrived && lutPreviewView.lastFrameTimeMs >= startMark - 250L
+            delay(if (!glRebindAttempted) 1600L else 2200L)
+            val nowMs = android.os.SystemClock.uptimeMillis()
+            val glHasLiveFrames = lutPreviewView.lastFrameTimeMs > 0L && (nowMs - lutPreviewView.lastFrameTimeMs) < 1500L
+            // Self-heal: if GL is actively presenting frames but onFirstFrame raced with state reset, unhide immediately!
+            if (glHasLiveFrames && !glFirstFrameArrived) {
+                glFirstFrameArrived = true
+                routeCover = null
+            }
+            val hasRecentGlFrame = (glFirstFrameArrived || glHasLiveFrames) && lutPreviewView.lastFrameTimeMs >= startMark - 400L
             val frameIsBlack = !hasRecentGlFrame || isPreviewBitmapBlack(runCatching { lutPreviewView.bitmap }.getOrNull())
             if (boundRouteFiltered == true && !previewPaused && !isRawCapturing && frameIsBlack) {
                 if (!glRebindAttempted) {
-                    // Hold current cover while rebinding once so viewfinder never flashes stale/black
                     if (routeCover == null) {
                         routeCover = runCatching { normalPreviewView.bitmap?.asImageBitmap() }.getOrNull()
                     }
@@ -678,14 +692,11 @@ fun CameraPreviewView(
                     boundRouteFiltered = false
                     routeCover = null
                     lutPreviewView.disarmFirstFrame()
-                    val switched = previewManager.switchSurfaceProvider(normalPreviewView.surfaceProvider)
-                    if (!switched) {
-                        resumeRebindTick++
-                    }
+                    // Always do a clean CameraX rebind on Tier-2 fallback so OEM HAL never stays black
+                    resumeRebindTick++
                 }
             } else if (boundRouteFiltered == true && !previewPaused && !isRawCapturing && hasRecentGlFrame) {
-                // Continuous lightweight stall detector: if GL stream ever freezes/dies later
-                // (e.g. after modal sheet or OEM GPU hiccup), recover automatically instead of staying black.
+                // Continuous lightweight stall detector: if GL stream ever freezes/dies later, recover automatically.
                 while (boundRouteFiltered == true && !forceStockFallback && !previewPaused && !isRawCapturing) {
                     delay(2000L)
                     val ageMs = android.os.SystemClock.uptimeMillis() - lutPreviewView.lastFrameTimeMs
@@ -964,7 +975,9 @@ fun CameraPreviewView(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        alpha = if (boundRouteFiltered == true && glFirstFrameArrived && !forceStockFallback) 1f else 0f
+                        val glLiveNow = glFirstFrameArrived || (lutPreviewView.lastFrameTimeMs > 0L &&
+                            (android.os.SystemClock.uptimeMillis() - lutPreviewView.lastFrameTimeMs) < 1500L)
+                        alpha = if (boundRouteFiltered == true && glLiveNow && !forceStockFallback) 1f else 0f
                     }
             )
         }

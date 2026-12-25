@@ -389,8 +389,9 @@ fun AiTopStatusBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val isLand = levelState.orientationSnapDeg == 90 || levelState.orientationSnapDeg == -90
             Text(
-                text = "Ai",
+                text = if (isLand) "Ai • LAND" else "Ai",
                 color = AccentYellow,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.ExtraBold
@@ -1133,10 +1134,10 @@ fun AiViewfinderOverlay(
 
         // 5. STAGE 3/4: Persistent GudoCam + Kapi Cam LOCKED Guide, Subject Label, Summary & Quick Pills
         if (aiState.stage == AiFlowStage.LOCKED && result != null && aiState.showBoxOverlay) {
-            val subW = result.box.width.coerceIn(0.22f, 0.72f)
-            val subH = result.box.height.coerceIn(0.22f, 0.68f)
-            val liveCx = (aiState.trackedCenterX ?: result.activeAngle.targetX).coerceIn(subW * 0.5f + 0.04f, 1f - subW * 0.5f - 0.04f)
-            val liveCy = (aiState.trackedCenterY ?: result.activeAngle.targetY).coerceIn(subH * 0.5f + 0.10f, 1f - subH * 0.5f - 0.16f)
+            val subW = (aiState.trackedWidth ?: result.box.width).coerceIn(0.14f, 0.78f)
+            val subH = (aiState.trackedHeight ?: result.box.height).coerceIn(0.14f, 0.78f)
+            val liveCx = (aiState.trackedCenterX ?: result.box.centerX).coerceIn(subW * 0.5f + 0.04f, 1f - subW * 0.5f - 0.04f)
+            val liveCy = (aiState.trackedCenterY ?: result.box.centerY).coerceIn(subH * 0.5f + 0.06f, 1f - subH * 0.5f - 0.14f)
 
             val animLeft by animateFloatAsState(
                 targetValue = (liveCx - subW * 0.5f).coerceIn(0.05f, 0.75f),

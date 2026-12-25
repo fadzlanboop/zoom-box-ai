@@ -34,6 +34,7 @@ import eu.indukto.zoombox.color.CubeLutParser
 import eu.indukto.zoombox.color.CameraProfileRegistry
 import eu.indukto.zoombox.color.GpuCaptureProcessor
 import eu.indukto.zoombox.color.RetroRenderParams
+import eu.indukto.zoombox.color.AiHdrEnhancer
 import eu.indukto.zoombox.color.applyRetroFilter
 import eu.indukto.zoombox.color.DoubleExposure
 import eu.indukto.zoombox.color.LookEntry
@@ -50,6 +51,8 @@ import eu.indukto.zoombox.zoom.AspectRatio
 import eu.indukto.zoombox.zoom.CaptureExtension
 import eu.indukto.zoombox.zoom.CropRectCalculator
 import eu.indukto.zoombox.zoom.FovMapper
+import eu.indukto.zoombox.zoom.DeviceHardwareProfile
+import eu.indukto.zoombox.zoom.DeviceHardwareProfiler
 import eu.indukto.zoombox.zoom.LensCatalog
 import eu.indukto.zoombox.zoom.LensRole
 import eu.indukto.zoombox.zoom.PreviewSessionManager
@@ -400,6 +403,16 @@ class CameraViewModel @JvmOverloads constructor(
     val selfTimerMode: StateFlow<Int> = _selfTimerMode.asStateFlow()
 
     private val _doubleExposureActive = MutableStateFlow(false)
+    private val _aiHdrEnabled = MutableStateFlow(true)
+    val aiHdrEnabled: StateFlow<Boolean> = _aiHdrEnabled.asStateFlow()
+
+    private val _hardwareProfile = MutableStateFlow(DeviceHardwareProfile.DEFAULT)
+    val hardwareProfile: StateFlow<DeviceHardwareProfile> = _hardwareProfile.asStateFlow()
+
+    fun setAiHdrEnabled(enabled: Boolean) {
+        _aiHdrEnabled.value = enabled
+        viewModelScope.launch { prefsRepo.saveAiHdrEnabled(enabled) }
+    }
     val doubleExposureActive: StateFlow<Boolean> = _doubleExposureActive.asStateFlow()
 
     // The retained "previous exposure" the next shot composites onto, plus
@@ -467,6 +480,7 @@ class CameraViewModel @JvmOverloads constructor(
                     _uiStyle.value = saved.uiStyle
                     _selfTimerMode.value = saved.selfTimerMode
                     _doubleExposureActive.value = saved.doubleExposureActive
+                    _aiHdrEnabled.value = saved.aiHdrEnabled
                     _isFrontCamera.value = saved.isFrontCamera
                     _activeExtension.value = saved.activeExtension
                     _selectedLensRole.value = saved.selectedLensRole
@@ -649,6 +663,7 @@ class CameraViewModel @JvmOverloads constructor(
     fun setLensCatalogResult(result: LensCatalog.CatalogResult) {
         lensCatalogResult = result
         _lensCatalogReady.value = true
+        _hardwareProfile.value = DeviceHardwareProfiler.detect(getApplication(), result)
         Log.i("LensSwitch", "Catalog loaded | UW=${result.ultraWide?.equivFocalMm}mm(${result.ultraWide?.physicalCameraId}) " +
             "PRI=${result.primary?.equivFocalMm}mm(${result.primary?.physicalCameraId}) " +
             "TELE=${result.tele?.equivFocalMm}mm(${result.tele?.physicalCameraId})")
@@ -747,7 +762,8 @@ class CameraViewModel @JvmOverloads constructor(
         _extensionsProbeDone.value = false
         _availableExtensions.value = setOf(CaptureExtension.NONE)
         _activeExtension.value = CaptureExtension.NONE
-        viewModelScope.launch { prefsRepo.saveActiveExtension(CaptureExtension.NONE) }
+        viewModelScope.launch { prefsRepo.saveAiHdrEnabled(true)
+            prefsRepo.saveActiveExtension(CaptureExtension.NONE) }
     }
 
     private fun recalculateState() {
@@ -1342,6 +1358,7 @@ class CameraViewModel @JvmOverloads constructor(
         _uiStyle.value = UiStyle.GLASS
         _activeExtension.value = CaptureExtension.NONE
         setDoubleExposureEnabled(false)
+        _aiHdrEnabled.value = true
         clearDoubleExposureGhost()
         return viewModelScope.launch {
             prefsRepo.saveRawMode(false)
@@ -1725,7 +1742,9 @@ class CameraViewModel @JvmOverloads constructor(
         screenWidth: Float,
         screenHeight: Float,
         captureFocalLength: Int,
-        captureLensNativeFocalMm: Float? = null
+        captureLensNativeFocalMm: Float? = null,
+        hardwareZoomApplied: Boolean = false,
+        appliedHardwareZoomRatio: Float = 1.0f
     ) {
         // Hardware has handed back the image (the caller was invoke from
         // `ImageCapture.OnImageSavedCallback`). Release the shutter-visual
@@ -1750,7 +1769,9 @@ class CameraViewModel @JvmOverloads constructor(
                         screenWidth = screenWidth,
                         screenHeight = screenHeight,
                         captureFocalLength = captureFocalLength,
-                        captureLensNativeFocalMm = captureLensNativeFocalMm
+                        captureLensNativeFocalMm = captureLensNativeFocalMm,
+                        hardwareZoomApplied = hardwareZoomApplied,
+                        appliedHardwareZoomRatio = appliedHardwareZoomRatio
                     )
                 }
             } catch (e: Exception) {
@@ -1774,7 +1795,9 @@ class CameraViewModel @JvmOverloads constructor(
         screenWidth: Float,
         screenHeight: Float,
         captureFocalLength: Int,
-        captureLensNativeFocalMm: Float?
+        captureLensNativeFocalMm: Float?,
+        hardwareZoomApplied: Boolean = false,
+        appliedHardwareZoomRatio: Float = 1.0f
     ) {
         val currentAspectRatioMultiplier = _aspectRatio.value.heightToWidth
         var originalExposureTime = 0.0
@@ -1801,8 +1824,13 @@ class CameraViewModel @JvmOverloads constructor(
         var curX = 0; var curY = 0; var curW = rotW; var curH = rotH
 
         if (captureLensNativeFocalMm != null) {
-            val cropFactor = (captureLensNativeFocalMm / captureFocalLength).coerceIn(0f, 1f)
-            if (cropFactor < 0.99f) {
+            val effectiveNativeFocal = if (hardwareZoomApplied && appliedHardwareZoomRatio > 1.0f) {
+                captureLensNativeFocalMm * appliedHardwareZoomRatio
+            } else {
+                captureLensNativeFocalMm
+            }
+            val cropFactor = (effectiveNativeFocal / captureFocalLength).coerceIn(0f, 1f)
+            if (cropFactor < 0.96f) {
                 val cropW = (curW * cropFactor).toInt().coerceAtLeast(1)
                 val cropH = (curH * cropFactor).toInt().coerceAtLeast(1)
                 curX = (curW - cropW) / 2; curY = (curH - cropH) / 2
@@ -1832,7 +1860,7 @@ class CameraViewModel @JvmOverloads constructor(
             }
         }
 
-        if (captureLensNativeFocalMm == null && boxWidthFraction < 0.99f) {
+        if (!hardwareZoomApplied && captureLensNativeFocalMm == null && boxWidthFraction < 0.99f) {
             val wScreen = screenWidth; val hScreen = screenHeight
             val arW = curW.toFloat(); val arH = curH.toFloat()
             val scale = kotlin.math.max(wScreen / arW, hScreen / arH)
@@ -1972,6 +2000,34 @@ class CameraViewModel @JvmOverloads constructor(
             exposure = _exposure.value
         )
         val currentLut = loadLut(context, lookId)
+        // On-device AI HDR & up-to-4x Super-Res Upscaler (rescues zoomed crops & shadows cleanly)
+        if (_aiHdrEnabled.value) {
+            val residualDigitalZoom = if (hardwareZoomApplied && captureLensNativeFocalMm != null && appliedHardwareZoomRatio > 1.0f) {
+                (captureFocalLength.toFloat() / (captureLensNativeFocalMm * appliedHardwareZoomRatio)).coerceIn(1.0f, 6.0f)
+            } else if (hardwareZoomApplied) {
+                1.0f
+            } else {
+                (1f / boxWidthFraction.coerceIn(0.15f, 1.0f)).coerceIn(1.0f, 6.0f)
+            }
+            val hdrResult = try {
+                AiHdrEnhancer.enhance(
+                    finalBitmap,
+                    zoomRatio = residualDigitalZoom,
+                    profile = _hardwareProfile.value.hdrProfile
+                )
+            } catch (e: OutOfMemoryError) {
+                Log.w("CameraViewModel", "AI HDR skipped due to low memory", e)
+                finalBitmap
+            } catch (e: Exception) {
+                Log.w("CameraViewModel", "AI HDR enhance failed; keeping original", e)
+                finalBitmap
+            }
+            if (hdrResult !== finalBitmap) {
+                finalBitmap.recycle()
+                finalBitmap = hdrResult
+            }
+        }
+
         if (currentLut != null || renderParams.needsProcessing) {
             // Fresh organic grain per shutter press: the seed re-keys
             // the grain field on both back-ends so consecutive shots

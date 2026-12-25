@@ -267,4 +267,7 @@
     <string name="ai_dialog_retry">Coba Scan Lagi</string>
     <string name="ai_dialog_start_scan">Mulai Scan Interaktif</string>
     <string name="ai_dialog_empty_desc">Ketuk AI Auto untuk deteksi subjek, luruskan kotak panduan hingga bunyi "Ting!", dan atur zoom otomatis ke angle terbaik. Menyesuaikan komposisi fotografer otomatis untuk objek, orang, pemandangan, pohon, langit, dan gabungan.</string>
+    <string name="ai_hdr_label">AI HDR &amp; Super-Res (4×)</string>
+    <string name="ai_hdr_subtitle">Perjelas &amp; tingkatkan resolusi foto zoom hingga 4× dengan HDR &amp; detail tajam</string>
+    <string name="hardware_profile_prefix">Profil HP:</string>
 </resources>

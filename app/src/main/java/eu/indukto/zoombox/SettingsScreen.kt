@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -133,6 +134,9 @@ private fun SettingsContent(
     val showGridLines by viewModel.showGridLines.collectAsState()
     val shutterSoundEnabled by viewModel.shutterSoundEnabled.collectAsState()
     val doubleExposureActive by viewModel.doubleExposureActive.collectAsState()
+    val aiHdrEnabled by viewModel.aiHdrEnabled.collectAsState()
+    val hardwareProfile by viewModel.hardwareProfile.collectAsState()
+    val isIndonesian = remember(context) { AppLanguage.getCurrent(context) == AppLanguage.INDONESIAN }
     // No ghost yet means the effect is armed but has nothing to blend with:
     // the first shot after switching it on is a normal one. Say so rather
     // than letting the user conclude the toggle did nothing.
@@ -315,6 +319,21 @@ private fun SettingsContent(
                             onCheckedChange = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 viewModel.setDoubleExposureEnabled(!doubleExposureActive)
+                            }
+                        )
+                        CardDivider()
+                        SettingsSwitchRow(
+                            icon = Icons.Rounded.AutoAwesome,
+                            label = stringResource(R.string.ai_hdr_label),
+                            subtitle = stringResource(R.string.ai_hdr_subtitle) +
+                                "\n" + stringResource(R.string.hardware_profile_prefix) +
+                                " " + hardwareProfile.summaryLabel(isIndonesian),
+                            checked = aiHdrEnabled,
+                            enabled = true,
+                            testTag = "ai_hdr_switch",
+                            onCheckedChange = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.setAiHdrEnabled(!aiHdrEnabled)
                             }
                         )
                     }

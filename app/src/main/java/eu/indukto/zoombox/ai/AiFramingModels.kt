@@ -161,6 +161,8 @@ data class AiFramingUiState(
     val previousLookId: String? = null,
     val trackedCenterX: Float? = null,
     val trackedCenterY: Float? = null,
+    val trackedWidth: Float? = null,
+    val trackedHeight: Float? = null,
     val showReviewDialog: Boolean = false
 ) {
     val isLoading: Boolean get() = stage == AiFlowStage.SCANNING

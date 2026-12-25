@@ -27,6 +27,8 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.extensions.ExtensionMode
 import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -257,7 +259,9 @@ class PreviewSessionManager(
         physicalCameraId: String,
         surfaceProvider: Preview.SurfaceProvider,
         flashMode: Int = 0,
-        extension: CaptureExtension = CaptureExtension.NONE
+        extension: CaptureExtension = CaptureExtension.NONE,
+        preferLogicalForOpticalZoom: Boolean = false,
+        allowHighQualityStillIsp: Boolean = true
     ): BindResult? {
         val rotation = context.displayRotation
 
@@ -279,6 +283,7 @@ class PreviewSessionManager(
         // exhausted every retry earlier this process lifetime, so re-attempting
         // the physical bind would only fail visibly again.
         val usePhysicalLens = extension == CaptureExtension.NONE &&
+            !preferLogicalForOpticalZoom &&
             physicalCameraId != logicalCameraId &&
             physicalCameraId !in unhealthyPhysicalIds
         if (!usePhysicalLens && physicalCameraId in unhealthyPhysicalIds) {
@@ -297,14 +302,20 @@ class PreviewSessionManager(
             .apply { setSurfaceProvider(surfaceProvider) }
 
         val newImageCapture = ImageCapture.Builder()
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setJpegQuality(100)
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                    .build()
+            )
             .setTargetRotation(rotation)
             .apply {
                 if (usePhysicalLens) {
                     val camera2Ext = Camera2Interop.Extender(this)
                     camera2Ext.setPhysicalCameraId(physicalCameraId)
                 }
-                applyQualityKeys(this, characteristics)
+                applyStillCaptureQualityKeys(this, characteristics, allowHighQualityStillIsp)
                 when (flashMode) {
                     0 -> setFlashMode(ImageCapture.FLASH_MODE_AUTO)
                     1 -> setFlashMode(ImageCapture.FLASH_MODE_ON)
@@ -550,19 +561,27 @@ class PreviewSessionManager(
     }
 
     /**
-     * Same as [applyQualityKeys] but for the still-capture ImageCapture builder.
+     * Applies hardware-adaptive ISP quality keys to the still-capture ImageCapture builder.
+     * On Flagship / Mid-Range sensors ([allowHighQualityStillIsp] = true), unlocks HIGH_QUALITY
+     * Edge, Noise Reduction, Hot Pixel, Distortion, Chromatic Aberration, Lens Shading, and
+     * Tone Mapping (falling back cleanly to FAST if a sensor does not advertise HIGH_QUALITY).
+     * Preview stays at FAST so Xiaomi/MediaTek live preview pipelines never reject requests.
      */
-    private fun applyQualityKeys(
+    private fun applyStillCaptureQualityKeys(
         builder: ImageCapture.Builder,
-        characteristics: CameraCharacteristics?
+        characteristics: CameraCharacteristics?,
+        allowHighQualityStillIsp: Boolean
     ) {
         if (characteristics == null) return
         val extender = Camera2Interop.Extender(builder)
-        applyEdgeMode(extender, characteristics)
-        applyNoiseReductionMode(extender, characteristics)
-        applyHotPixelMode(extender, characteristics)
+        applyEdgeMode(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
+        applyNoiseReductionMode(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
+        applyHotPixelMode(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
         applyOisMode(extender, characteristics)
-        applyDistortionCorrection(extender, characteristics)
+        applyDistortionCorrection(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
+        applyColorAberrationMode(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
+        applyShadingMode(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
+        applyTonemapMode(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
     }
 
     // ---- Per-key helpers. Each is gated by the device's AVAILABLE_*_MODES ----
@@ -617,19 +636,13 @@ class PreviewSessionManager(
 
     private fun applyEdgeMode(
         extender: Camera2Interop.Extender<*>,
-        characteristics: CameraCharacteristics
+        characteristics: CameraCharacteristics,
+        preferHighQuality: Boolean = false
     ) {
-        @Suppress("UNCHECKED_CAST")
         val modes = characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: return
-        // We intentionally do NOT push HIGH_QUALITY on the still-capture
-        // path. On Xiaomi/MTK the "MTK_HAL_REQUEST_HIGH_QUALITY_CAP"
-        // metadata tag is paired with our HIGH_QUALITY request and the
-        // corresponding `bad pFeatureSettingQuery` line in the
-        // mtkcam-capturesession log during processInstantResult (the
-        // zero-shutter-latency preview pipeline). Capping both preview
-        // and capture at FAST keeps edge sharpening consistent across
-        // sessions and avoids the feature-pipeline reject.
         val chosen = when {
+            preferHighQuality && modes.contains(CaptureRequest.EDGE_MODE_HIGH_QUALITY) ->
+                CaptureRequest.EDGE_MODE_HIGH_QUALITY
             modes.contains(CaptureRequest.EDGE_MODE_FAST) ->
                 CaptureRequest.EDGE_MODE_FAST
             else -> return
@@ -639,15 +652,14 @@ class PreviewSessionManager(
 
     private fun applyNoiseReductionMode(
         extender: Camera2Interop.Extender<*>,
-        characteristics: CameraCharacteristics
+        characteristics: CameraCharacteristics,
+        preferHighQuality: Boolean = false
     ) {
         val modes = characteristics.get(
             CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: return
-        // Same rationale as applyEdgeMode: cap at FAST on both preview
-        // and capture. HIGH_QUALITY noise reduction feeds the same
-        // `bad pFeatureSettingQuery` failure mode on Xiaomi/MTK during
-        // a lens switch.
         val chosen = when {
+            preferHighQuality && modes.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY) ->
+                CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
             modes.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST) ->
                 CaptureRequest.NOISE_REDUCTION_MODE_FAST
             else -> return
@@ -657,15 +669,13 @@ class PreviewSessionManager(
 
     private fun applyHotPixelMode(
         extender: Camera2Interop.Extender<*>,
-        characteristics: CameraCharacteristics
+        characteristics: CameraCharacteristics,
+        preferHighQuality: Boolean = false
     ) {
-        // Capped at FAST for symmetry with applyEdgeMode /
-        // applyNoiseReductionMode / applyDistortionCorrection. Pushing
-        // HOT_PIXEL_HIGH is well within the HAL feature combination that
-        // triggers `bad pFeatureSettingQuery` on Xiaomi/MTK during a
-        // lens switch.
         val modes = characteristics.get(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES) ?: return
         val chosen = when {
+            preferHighQuality && modes.contains(CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY) ->
+                CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY
             modes.contains(CaptureRequest.HOT_PIXEL_MODE_FAST) ->
                 CaptureRequest.HOT_PIXEL_MODE_FAST
             modes.contains(CaptureRequest.HOT_PIXEL_MODE_OFF) ->
@@ -691,25 +701,15 @@ class PreviewSessionManager(
 
     private fun applyDistortionCorrection(
         extender: Camera2Interop.Extender<*>,
-        characteristics: CameraCharacteristics
+        characteristics: CameraCharacteristics,
+        preferHighQuality: Boolean = false
     ) {
-        // Distortion correction (API 28+). Useful on ultra-wide lenses
-        // (uncorrected barrel distortion is severe there).
-        //
-        // We intentionally do NOT push HIGH_QUALITY. The Xiaomi/MTK HAL
-        // rejects a HIGH_QUALITY distortion-correction CaptureRequest on
-        // many physical sub-cameras mid-session with
-        // "bad pFeatureSettingQuery" in the mtkcam-capturesession log and
-        // concurrently emits "getMipiError:64" on the sensor/CameraDevice
-        // pair. Capping the request to FAST mode (when advertised) keeps
-        // distortion correction on without triggering the feature-pipeline
-        // reject that interrupts the preview surface. If the lens doesn't
-        // advertise FAST at all we let the HAL fall back to its default,
-        // which is OFF on most Xiaomi UW lenses.
         try {
             val modes = characteristics.get(
                 CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES) ?: return
             val chosen = when {
+                preferHighQuality && modes.contains(CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY) ->
+                    CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY
                 modes.contains(CaptureRequest.DISTORTION_CORRECTION_MODE_FAST) ->
                     CaptureRequest.DISTORTION_CORRECTION_MODE_FAST
                 modes.contains(CaptureRequest.DISTORTION_CORRECTION_MODE_OFF) ->
@@ -720,6 +720,63 @@ class PreviewSessionManager(
         } catch (_: Throwable) {
             // Key not present on this device/API — safe to ignore.
         }
+    }
+
+    private fun applyColorAberrationMode(
+        extender: Camera2Interop.Extender<*>,
+        characteristics: CameraCharacteristics,
+        preferHighQuality: Boolean = false
+    ) {
+        try {
+            val modes = characteristics.get(
+                CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES) ?: return
+            val chosen = when {
+                preferHighQuality && modes.contains(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY) ->
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                modes.contains(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_FAST) ->
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_FAST
+                else -> return
+            }
+            setOptionSafe(extender, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, chosen)
+        } catch (_: Throwable) {}
+    }
+
+    private fun applyShadingMode(
+        extender: Camera2Interop.Extender<*>,
+        characteristics: CameraCharacteristics,
+        preferHighQuality: Boolean = false
+    ) {
+        try {
+            val modes = characteristics.get(
+                CameraCharacteristics.SHADING_AVAILABLE_MODES) ?: return
+            val chosen = when {
+                preferHighQuality && modes.contains(CaptureRequest.SHADING_MODE_HIGH_QUALITY) ->
+                    CaptureRequest.SHADING_MODE_HIGH_QUALITY
+                modes.contains(CaptureRequest.SHADING_MODE_FAST) ->
+                    CaptureRequest.SHADING_MODE_FAST
+                else -> return
+            }
+            setOptionSafe(extender, CaptureRequest.SHADING_MODE, chosen)
+        } catch (_: Throwable) {}
+    }
+
+    private fun applyTonemapMode(
+        extender: Camera2Interop.Extender<*>,
+        characteristics: CameraCharacteristics,
+        preferHighQuality: Boolean = false
+    ) {
+        try {
+            val modes = characteristics.get(
+                CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES) ?: return
+            val chosen = when {
+                preferHighQuality && modes.contains(CaptureRequest.TONEMAP_MODE_HIGH_QUALITY) ->
+                    CaptureRequest.TONEMAP_MODE_HIGH_QUALITY
+                modes.contains(CaptureRequest.TONEMAP_MODE_FAST) ->
+                    CaptureRequest.TONEMAP_MODE_FAST
+                else -> return
+            }
+            setOptionSafe(extender, CaptureRequest.TONEMAP_MODE, chosen)
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -762,9 +819,20 @@ class PreviewSessionManager(
             .apply { setSurfaceProvider(surfaceProvider) }
 
         val updatedImageCapture = ImageCapture.Builder()
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setJpegQuality(100)
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                    .build()
+            )
             .setTargetRotation(rotation)
             .apply {
+                applyStillCaptureQualityKeys(
+                    this,
+                    defaultCameraCharacteristics(isFrontCamera),
+                    allowHighQualityStillIsp = !isFrontCamera
+                )
                 // The front camera has no LED. The screen flash lights the
                 // selfie, and FLASH_MODE_ON on a flash-less camera can fail
                 // the capture outright, so the LED stays off there.

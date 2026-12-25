@@ -273,4 +273,7 @@
     <string name="ai_dialog_retry">Try Scanning Again</string>
     <string name="ai_dialog_start_scan">Start Interactive Scan</string>
     <string name="ai_dialog_empty_desc">Tap AI Auto to detect subjects, align the live square until you hear "Ting!", and auto-adjust zoom for the best angle. Adapts automatically to objects, portraits, landscapes, trees, sky, and combined scenes.</string>
+    <string name="ai_hdr_label">AI HDR &amp; Super-Res (4×)</string>
+    <string name="ai_hdr_subtitle">Upscale zoomed crops up to 4× with HDR shadow recovery and sharp detail</string>
+    <string name="hardware_profile_prefix">Auto-Hardware:</string>
 </resources>

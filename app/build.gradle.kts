@@ -13,8 +13,8 @@ android {
     minSdk = 29
     targetSdk = 36
     val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
-    versionCode = 30344 + ciRunNumber
-    versionName = if (ciRunNumber > 0) "3.4.4-b$ciRunNumber" else "3.4.4"
+    versionCode = 30380 + ciRunNumber
+    versionName = if (ciRunNumber > 0) "3.8.0-b$ciRunNumber" else "3.8.0"
   }
 
   // Release keystore credentials come from environment variables.
@@ -55,6 +55,9 @@ android {
     compose = true
     buildConfig = true
   }
+  androidResources {
+    noCompress += "tflite"
+  }
   testOptions { unitTests { isIncludeAndroidResources = true } }
 
   // The app ships deliberately partial localizations. The legal disclosures
@@ -92,6 +95,8 @@ dependencies {
   implementation(libs.haze.core)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.mlkit.object.detection)
+  implementation(libs.litert)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.junit)

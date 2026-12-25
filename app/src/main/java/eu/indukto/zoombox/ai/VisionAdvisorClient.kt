@@ -59,7 +59,20 @@ object VisionAdvisorClient {
         val noteEn: String,
         val suggestedEv: Float = 0f,
         val isGoldenHour: Boolean = false,
-        val isBlueHour: Boolean = false
+        val isBlueHour: Boolean = false,
+        val frameGapType: String = "NONE"
+    )
+
+    private data class LookaheadCrop(
+        val bitmap: Bitmap,
+        val offsetFracX: Float,
+        val offsetFracY: Float,
+        val scaleFracX: Float,
+        val scaleFracY: Float,
+        val whiteBoxLocalTop: Float,
+        val whiteBoxLocalLeft: Float,
+        val whiteBoxLocalBottom: Float,
+        val whiteBoxLocalRight: Float
     )
 
     private fun buildFramingPrompt(
@@ -71,7 +84,8 @@ object VisionAdvisorClient {
         orientationSnapDeg: Int = 0,
         intent: AiCompositionIntent = AiCompositionIntent.AUTO,
         uprightFocusX: Float? = null,
-        uprightFocusY: Float? = null
+        uprightFocusY: Float? = null,
+        whiteBoxLocal: FloatArray? = null
     ): String {
         val lang = if (isIndonesian) "Bahasa Indonesia" else "English"
         val zStr = String.format(Locale.US, "%.1f", currentZoom)
@@ -80,7 +94,9 @@ object VisionAdvisorClient {
             if (lighting?.isBlueHour == true) add("BLUE_HOUR_COOL")
             if (lighting?.isBacklit == true) add("BACKLIT_SKY")
             if (lighting?.isLowLight == true) add("LOW_LIGHT")
-            if (lighting?.hasNaturalFrameGap == true) add("NATURAL_FRAME_GAP")
+            if (lighting?.hasNaturalFrameGap == true) {
+                add(if (lighting.frameGapType != "NONE") lighting.frameGapType else "NATURAL_FRAME_GAP")
+            }
         }.joinToString(",").ifBlank { "BALANCED" }
         val pitchTag = when {
             anchorPitch < -68f -> "FLAT_LAY_90_OVERHEAD"
@@ -100,13 +116,26 @@ object VisionAdvisorClient {
             val fy = String.format(Locale.US, "%.2f", uprightFocusY)
             " USER_TAPPED_SUBJECT=($fx,$fy) — MUST frame this exact tapped object/person as the main subject and trim surrounding clutter."
         } else ""
-        return "Pro photographer AI (zoom ${zStr}x, base 23mm, orient=$orientTag, intent=$intentTag, light=$lightTags, pitch=$pitchTag).$taste$focusTag " +
-            "1) Detect ONLY the 1 clearly visible main subject in this photo (never guess body parts unless clearly visible; if USER_TAPPED_SUBJECT is set, name the exact object at that coordinate; never say 'Objek'). Return tight normalized [top,left,bottom,r] in 0.00..1.00 directly on the subject pixels. " +
-            "2) Place off-center for scenery/portrait/minimalist (targetX=0.33 or 0.67, targetY=0.58-0.66 so scenery dominates 2/3); center (0.5,0.45) ONLY for symmetry/reflection/frame-in-frame/flat-lay/macro. " +
-            "3) Give a concrete physical Summary tip in angleTip (e.g. crouch slightly, tilt slightly down, keep phone level, step closer). Pick best zoom (1.0=23mm wide, 1.3=30mm, 1.5=35mm, 2.2=50mm, 2.8=65mm, 3.5=80mm). " +
+        val lookaheadTag = if (whiteBoxLocal != null && whiteBoxLocal.size == 4) {
+            val wt = String.format(Locale.US, "%.2f", whiteBoxLocal[0])
+            val wl = String.format(Locale.US, "%.2f", whiteBoxLocal[1])
+            val wb = String.format(Locale.US, "%.2f", whiteBoxLocal[2])
+            val wr = String.format(Locale.US, "%.2f", whiteBoxLocal[3])
+            " WHITE_FRAME=[$wt,$wl,$wb,$wr]; area outside it is an INVISIBLE_LOOKAHEAD_MARGIN (+45% wider/taller). Scan BOTH inside WHITE_FRAME and the invisible outer margin around it: if a better angle, cleaner headroom, or stronger subject sits slightly outside WHITE_FRAME, detect it and instruct the user clearly which direction to pan/shift (left/right/up/down) or adjust zoom so it enters the frame cleanly."
+        } else {
+            " Scan the full scene including outer edges for better angles/headroom and tell the user clearly to pan left/right/up/down if shifting slightly improves composition."
+        }
+        return "Elite pro photographer AI (zoom ${zStr}x, base 23mm, orient=$orientTag, intent=$intentTag, light=$lightTags, pitch=$pitchTag).$taste$focusTag$lookaheadTag " +
+            "1) Detect the 1 strongest clearly visible main subject as a WHOLE coherent entity (e.g. full motorcycle/vehicle, full person/group, full object/building — never crop into just a tiny sub-part like a headlight or wheel unless USER_TAPPED_SUBJECT explicitly tapped that detail). Return tight normalized [top,left,bottom,r] in 0.00..1.00 directly on the subject. " +
+            "2) Subject-adaptive smart framing for BOTH Portrait & LANDSCAPE_WIDE (never rigid/random): " +
+            "For 1 person (Solo): Environmental Portrait (person at 1/3 side y=0.54-0.60 with scenic background) OR Center Hero (0.50,0.48). " +
+            "For 2-3 people (Couple/Trio, top priority): intimate balanced Center (0.50,0.48) or Rule of Thirds eye-line with clean headroom and scenery. " +
+            "For 4+ people (Large Group): wide 1.0-1.2x (23-28mm) level Rule of Thirds / Center (0.50,0.46) so nobody on edges is cropped. " +
+            "FRAME-IN-FRAME HUNTER (top creative priority for ALL scenes — buildings, people, landmarks, street, nature, objects): actively scan for BOTH Natural Frames (tree/foliage gaps, branches, shadow frames, rock arches) AND Architectural/Man-Made Frames (doorways, windows, gates/gapura, building pillars, corridors/tunnels, railings/balconies, bridges, reflections/mirrors, layered foreground edges). When ANY frame-in-frame exists, recommend NATURAL_FRAME (or SYMMETRY_LEADING for corridors/tunnels), zoom 1.8-3.4x so the outer frame cleanly borders the edges while the inner subject pops cleanly, AND include a complementary alternative angle (Center Hero, Rule of Thirds, or Wide Context). " +
+            "3) Distance-adaptive zoom: small/far subject -> zoom in 2.2-4.0x (50-92mm) and guide user to pan cleanly onto the best angle; medium -> 1.4-2.0x; large/close -> 1.0-1.3x (23-30mm). Give 1 concrete physical Summary tip in angleTip (e.g. pan direction + tilt). Return 2-3 varied angles (mix Center, Rule of Thirds, Wide/Detail). " +
             "Reply ONLY minified JSON in $lang: " +
-            """{"lightingNote":"short tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[t,l,b,r],"angleTip":"1 short move","zoomReason":"why mm","angles":[{"label":"<Style> <mm>mm","zoom":1.3,"rule":"NEGATIVE_SPACE|RULE_OF_THIRDS|GOLDEN_RATIO|HORIZON_LOW_SKY|NATURAL_FRAME|SYMMETRY_LEADING|PORTRAIT_EYE_LINE|TRIANGLE_PYRAMID|DIAGONAL_DYNAMIC|SILHOUETTE_BACKLIGHT|FLAT_LAY_OVERHEAD|LOW_ANGLE_HERO|CENTER_DOMINANT","targetX":0.33,"targetY":0.62,"box":[t,l,b,r],"composition":"<Rule>","tip":"short move"}]}]}""" +
-            " Coords 0..1, zoom 1.0..3.5."
+            """{"lightingNote":"short tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[t,l,b,r],"angleTip":"1 short move","zoomReason":"why mm","angles":[{"label":"<Style> <mm>mm","zoom":2.2,"rule":"CENTER_DOMINANT|RULE_OF_THIRDS|GOLDEN_RATIO|NEGATIVE_SPACE|HORIZON_LOW_SKY|NATURAL_FRAME|SYMMETRY_LEADING|PORTRAIT_EYE_LINE|TRIANGLE_PYRAMID|DIAGONAL_DYNAMIC|SILHOUETTE_BACKLIGHT|FLAT_LAY_OVERHEAD|LOW_ANGLE_HERO","targetX":0.50,"targetY":0.48,"box":[t,l,b,r],"composition":"<Rule>","tip":"short move"}]}]}""" +
+            " Coords 0..1, zoom 1.0..4.2."
     }
 
     suspend fun analyzeFrame(
@@ -123,11 +152,24 @@ object VisionAdvisorClient {
     ): Result<AiFramingResult> = withContext(Dispatchers.IO) {
         runCatching {
             val startMs = System.currentTimeMillis()
-            val activeBitmap = cropToActiveZoomRegion(bitmap, currentZoom)
+            val lookahead = buildLookaheadCrop(bitmap, currentZoom)
+            val activeBitmap = lookahead.bitmap
             val uprightBitmap = rotateBitmapUpright(activeBitmap, orientationSnapDeg)
-            val uprightFocus = if (focusPointX != null && focusPointY != null) {
-                mapScreenPointToUpright(focusPointX, focusPointY, orientationSnapDeg)
+            val localFocusX = focusPointX?.let {
+                ((it - lookahead.offsetFracX) / lookahead.scaleFracX.coerceAtLeast(0.05f)).coerceIn(0.02f, 0.98f)
+            }
+            val localFocusY = focusPointY?.let {
+                ((it - lookahead.offsetFracY) / lookahead.scaleFracY.coerceAtLeast(0.05f)).coerceIn(0.02f, 0.98f)
+            }
+            val uprightFocus = if (localFocusX != null && localFocusY != null) {
+                mapScreenPointToUpright(localFocusX, localFocusY, orientationSnapDeg)
             } else null
+            val whiteBoxLocalArr = floatArrayOf(
+                lookahead.whiteBoxLocalTop,
+                lookahead.whiteBoxLocalLeft,
+                lookahead.whiteBoxLocalBottom,
+                lookahead.whiteBoxLocalRight
+            )
             try {
             val lighting = analyzeLightingAndGaps(uprightBitmap)
             val jpegBytes = compressForUpload(uprightBitmap, maxDim = 512, quality = 72)
@@ -139,7 +181,7 @@ object VisionAdvisorClient {
                 val now = System.currentTimeMillis()
                 if (now >= primaryQuotaBlockedUntilMs) {
                     val primaryAi = runCatching {
-                        val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian, lighting, learnedStyleHint, anchorPitch, orientationSnapDeg, intent, uprightFocus?.first, uprightFocus?.second), "UTF-8")
+                        val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian, lighting, learnedStyleHint, anchorPitch, orientationSnapDeg, intent, uprightFocus?.first, uprightFocus?.second, whiteBoxLocalArr), "UTF-8")
                         val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
                         val url = "$XRINA_BASE/ai/chatgpt?text=$encodedPrompt&image=$encodedImage"
                         val body = httpGetString(url)
@@ -217,7 +259,7 @@ object VisionAdvisorClient {
 
                     val sceneCategory = classifySceneFromDescription(desc)
                     val hasNaturalFrameCue = lighting.hasNaturalFrameGap ||
-                        Regex("\\b(between|through|framed|palm|palms|monument|tower|monas|arch|pillars|columns|foliage|canopy|alley|corridor|sela|di antara)\\b", RegexOption.IGNORE_CASE).containsMatchIn(desc)
+                        Regex("\\b(between|through|framed|frame|window|doorway|door|gate|gapura|tunnel|bridge|balcony|railing|mirror|reflection|palm|palms|monument|tower|monas|arch|pillars|columns|foliage|canopy|alley|corridor|sela|di antara|jendela|pintu|lorong|gerbang)\\b", RegexOption.IGNORE_CASE).containsMatchIn(desc)
                     val detectedNames = extractMultiSubjectsFromDescription(desc, sceneCategory, isIndonesian)
                     buildMultiObjectProResult(
                         bitmap = uprightBitmap,
@@ -234,7 +276,7 @@ object VisionAdvisorClient {
                 }.getOrNull()
                 visionResult
             }
-            if (onlineResult != null) return@runCatching mapResultToScreenCoords(onlineResult, orientationSnapDeg)
+            if (onlineResult != null) return@runCatching remapLookaheadToFullScreen(mapResultToScreenCoords(onlineResult, orientationSnapDeg), lookahead)
 
             // Tier 3: Instant On-Device Pro Photographer Engine (Lighting + Natural Gaps + Sky/Landscape/Object)
             val offlineCategory = detectOfflineSceneCategory(uprightBitmap, lighting)
@@ -258,10 +300,13 @@ object VisionAdvisorClient {
                 hasNaturalFrameCue = lighting.hasNaturalFrameGap,
                 sourceMode = "AI"
             )
-            mapResultToScreenCoords(offlineRes, orientationSnapDeg)
+            remapLookaheadToFullScreen(mapResultToScreenCoords(offlineRes, orientationSnapDeg), lookahead)
             } finally {
                 if (uprightBitmap !== activeBitmap) {
                     runCatching { uprightBitmap.recycle() }
+                }
+                if (activeBitmap !== bitmap) {
+                    runCatching { activeBitmap.recycle() }
                 }
             }
         }
@@ -361,6 +406,8 @@ object VisionAdvisorClient {
         var sumLeft = 0.0; var cntLeft = 0
         var sumRight = 0.0; var cntRight = 0
         var sumSideEdges = 0.0; var cntSideEdges = 0
+        var sumTopEdge = 0.0; var cntTopEdge = 0
+        var sumBottomEdge = 0.0; var cntBottomEdge = 0
         var sumUpperCenterGap = 0.0; var cntUpperCenterGap = 0
         var sumRed = 0.0; var sumBlue = 0.0
 
@@ -377,10 +424,16 @@ object VisionAdvisorClient {
                 if (xf in 0.30f..0.70f && yf in 0.30f..0.70f) { sumCenter += luma; cntCenter++ }
                 if (xf < 0.45f) { sumLeft += luma; cntLeft++ } else { sumRight += luma; cntRight++ }
                 // Natural Frame-in-Frame check: darker foliage/pillars on left & right bands vs brighter center gap
-                if ((xf < 0.24f || xf > 0.76f) && yf in 0.20f..0.75f) {
+                if ((xf < 0.22f || xf > 0.78f) && yf in 0.18f..0.80f) {
                     sumSideEdges += luma; cntSideEdges++
                 }
-                if (xf in 0.34f..0.66f && yf in 0.15f..0.55f) {
+                if (yf < 0.18f && xf in 0.18f..0.82f) {
+                    sumTopEdge += luma; cntTopEdge++
+                }
+                if (yf > 0.82f && xf in 0.18f..0.82f) {
+                    sumBottomEdge += luma; cntBottomEdge++
+                }
+                if (xf in 0.30f..0.70f && yf in 0.18f..0.68f) {
                     sumUpperCenterGap += luma; cntUpperCenterGap++
                 }
             }
@@ -392,6 +445,8 @@ object VisionAdvisorClient {
         val leftLuma = (sumLeft / cntLeft.coerceAtLeast(1)).toFloat()
         val rightLuma = (sumRight / cntRight.coerceAtLeast(1)).toFloat()
         val sideEdgeLuma = (sumSideEdges / cntSideEdges.coerceAtLeast(1)).toFloat()
+        val topEdgeLuma = (sumTopEdge / cntTopEdge.coerceAtLeast(1)).toFloat()
+        val bottomEdgeLuma = (sumBottomEdge / cntBottomEdge.coerceAtLeast(1)).toFloat()
         val upperGapLuma = (sumUpperCenterGap / cntUpperCenterGap.coerceAtLeast(1)).toFloat()
 
         val meanRed = (sumRed / cntAll.coerceAtLeast(1)).toFloat()
@@ -400,7 +455,21 @@ object VisionAdvisorClient {
         val isBlueHour = (meanBlue - meanRed) > 18f && meanLuma < 150f
         val isBacklit = (topLuma - centerLuma) > 58f && topLuma > 165f
         val isLowLight = meanLuma < 68f
-        val hasNaturalFrameGap = (upperGapLuma - sideEdgeLuma) > 36f && upperGapLuma > 115f
+        val isWindowTunnelFrame = upperGapLuma > 105f &&
+            (upperGapLuma - sideEdgeLuma) > 32f &&
+            (upperGapLuma - topEdgeLuma) > 30f &&
+            (upperGapLuma - bottomEdgeLuma) > 28f
+        val isArchDoorwayFrame = upperGapLuma > 108f &&
+            (upperGapLuma - sideEdgeLuma) > 32f &&
+            (upperGapLuma - topEdgeLuma) > 28f
+        val isSideFlankFrame = (upperGapLuma - sideEdgeLuma) > 34f && upperGapLuma > 110f
+        val hasNaturalFrameGap = isWindowTunnelFrame || isArchDoorwayFrame || isSideFlankFrame
+        val frameGapType = when {
+            isWindowTunnelFrame -> "WINDOW_TUNNEL_FRAME"
+            isArchDoorwayFrame -> "ARCH_DOORWAY_FRAME"
+            isSideFlankFrame -> "NATURAL_FRAME_GAP"
+            else -> "NONE"
+        }
         val brighterSideLeft = leftLuma > rightLuma + 10f
 
         val (noteId, noteEn) = when {
@@ -440,7 +509,8 @@ object VisionAdvisorClient {
             noteEn = noteEn,
             suggestedEv = suggestedEv,
             isGoldenHour = isGoldenHour,
-            isBlueHour = isBlueHour
+            isBlueHour = isBlueHour,
+            frameGapType = frameGapType
         )
     }
 
@@ -1375,6 +1445,23 @@ object VisionAdvisorClient {
         }
     }
 
+    /**
+     * Optical distance-adaptive zoom calculator:
+     * Small subject box in frame = far away -> zoom in (up to 4.2x / ~97mm) to isolate cleanly.
+     * Large subject box in frame = close up -> keep wide (1.0x–1.35x / 23–31mm) so it never crops.
+     */
+    fun computeDistanceAdaptiveZoom(box: AiNormalizedBox, category: SceneCategory): Float {
+        val span = max(box.width, box.height).coerceIn(0.10f, 0.90f)
+        val targetFill = when (category) {
+            SceneCategory.LANDSCAPE, SceneCategory.SKY -> 0.56f
+            SceneCategory.PORTRAIT -> 0.42f
+            else -> 0.46f
+        }
+        val raw = (targetFill / span).coerceIn(1.0f, 4.2f)
+        // Round to clean 0.1x steps
+        return (kotlin.math.round(raw * 10f) / 10f).coerceIn(1.0f, 4.2f)
+    }
+
     private fun parseAngles(
         anglesArr: JSONArray?,
         fallbackBox: AiNormalizedBox,
@@ -1382,44 +1469,91 @@ object VisionAdvisorClient {
         category: SceneCategory,
         isIndonesian: Boolean
     ): List<AiAngleOption> {
+        val adaptiveZoom = computeDistanceAdaptiveZoom(fallbackBox, category)
+        val fallbackSpan = max(fallbackBox.width, fallbackBox.height)
         val out = mutableListOf<AiAngleOption>()
         if (anglesArr != null) {
             for (i in 0 until min(anglesArr.length(), 3)) {
                 val obj = anglesArr.optJSONObject(i) ?: continue
-                var z = obj.optDouble("zoom", 1.5).toFloat().coerceIn(1.0f, 3.5f)
-                if (i == 0 && previousZoom >= 1.5f && z <= 1.05f && category != SceneCategory.LANDSCAPE && category != SceneCategory.SKY) {
-                    z = 1.4f
-                }
                 val b = parseBox(obj.optJSONArray("box"), fallbackBox)
+                val boxSpan = max(b.width, b.height)
+                val boxAdaptive = computeDistanceAdaptiveZoom(b, category)
+                var z = obj.optDouble("zoom", boxAdaptive.toDouble()).toFloat().coerceIn(1.0f, 4.2f)
+                // Enforce true distance-adaptive zoom on the primary recommendation so far/small subjects
+                // NEVER stay stuck at 1.3x/1.5x (30-35mm) and close/large subjects NEVER over-zoom!
+                if (i == 0) {
+                    z = when {
+                        boxSpan < 0.30f -> max(z, boxAdaptive).coerceIn(1.0f, 4.2f)
+                        boxSpan > 0.58f -> min(z, boxAdaptive.coerceAtLeast(1.0f)).coerceIn(1.0f, 1.4f)
+                        else -> ((z * 0.45f) + (boxAdaptive * 0.55f)).coerceIn(1.0f, 4.2f)
+                    }
+                    z = (kotlin.math.round(z * 10f) / 10f).coerceIn(1.0f, 4.2f)
+                } else if (i == 1) {
+                    val primaryZ = out.firstOrNull()?.zoom ?: boxAdaptive
+                    if (abs(z - primaryZ) < 0.25f) {
+                        z = (kotlin.math.round((primaryZ * 1.32f).coerceIn(1.3f, 4.5f) * 10f) / 10f)
+                    }
+                } else if (i == 2) {
+                    val primaryZ = out.firstOrNull()?.zoom ?: boxAdaptive
+                    if (abs(z - primaryZ) < 0.25f) {
+                        z = (kotlin.math.round((primaryZ * 0.72f).coerceIn(1.0f, 3.0f) * 10f) / 10f)
+                    }
+                }
                 val comp = obj.optString("composition").trim().ifBlank { "Rule of Thirds" }
                 val rule = parseCompositionRule(obj.optString("rule"), comp)
                 var tX = obj.optDouble("targetX", 0.5).toFloat().coerceIn(0.24f, 0.76f)
                 var tY = obj.optDouble("targetY", 0.45).toFloat().coerceIn(0.26f, 0.74f)
-                // Enforce true pro off-center placement when LLM selects an off-center rule but leaves targetX near 0.5
-                val isCenterLazy = abs(tX - 0.5f) < 0.06f
-                if (isCenterLazy) {
-                    val preferRightThird = b.centerX >= 0.5f
-                    when (rule) {
-                        CompositionRule.RULE_OF_THIRDS,
-                        CompositionRule.NEGATIVE_SPACE,
-                        CompositionRule.DIAGONAL_DYNAMIC,
-                        CompositionRule.SILHOUETTE_BACKLIGHT -> {
-                            tX = if (preferRightThird) 0.667f else 0.333f
+                // Smart subject-aware framing (NEVER blindly force every shot to the side!):
+                // - Portrait (person): environmental framing so person + scenery both shine (1/3 side, lower-mid y=0.56)
+                // - Single hero object / building / tree near center: allow natural Center Hero (0.50, 0.48)
+                // - Angle chip 2 always offers the complementary choice (Center <-> Thirds) so user can pick freely!
+                val nearCenter = abs(b.centerX - 0.5f) <= 0.14f
+                val preferRight = b.centerX >= 0.5f
+                if (i == 0) {
+                    when (category) {
+                        SceneCategory.PORTRAIT -> {
+                            // Environmental portrait: keep person nicely visible while preserving scenic background
+                            if (abs(tX - 0.5f) < 0.05f && !nearCenter) {
+                                tX = if (preferRight) 0.64f else 0.36f
+                            }
+                            if (tY < 0.48f) tY = 0.55f
                         }
-                        CompositionRule.GOLDEN_RATIO -> {
-                            tX = if (preferRightThird) 0.618f else 0.382f
+                        SceneCategory.ARCHITECTURE, SceneCategory.OBJECT, SceneCategory.FOOD, SceneCategory.MACRO -> {
+                            // If subject is naturally centered or user tapped center, honor Center Hero cleanly
+                            if (nearCenter && (rule == CompositionRule.CENTER_DOMINANT || rule == CompositionRule.SYMMETRY_LEADING || abs(tX - 0.5f) < 0.08f)) {
+                                tX = 0.50f
+                                tY = 0.48f
+                            }
                         }
                         else -> Unit
                     }
+                } else if (i == 1) {
+                    val primaryX = out.firstOrNull()?.targetX ?: 0.5f
+                    if (abs(primaryX - 0.5f) > 0.08f) {
+                        // Primary was off-center -> offer clean Center Hero as option 2!
+                        tX = 0.50f
+                        tY = 0.48f
+                    } else {
+                        // Primary was centered -> offer Rule of Thirds off-center as option 2!
+                        tX = if (preferRight) 0.65f else 0.35f
+                        tY = 0.44f
+                    }
                 }
-                if ((rule == CompositionRule.NEGATIVE_SPACE || rule == CompositionRule.HORIZON_LOW_SKY || rule == CompositionRule.SILHOUETTE_BACKLIGHT) && tY in 0.42f..0.54f) {
-                    tY = 0.62f
+                val mm = (23f * z + 0.5f).toInt().coerceAtLeast(23)
+                val rawLabel = obj.optString("label").trim()
+                val syncedLabel = if (rawLabel.isBlank()) {
+                    when (i) {
+                        0 -> "${if (isIndonesian) rule.labelId else rule.labelEn} ${mm}mm"
+                        1 -> "Detail ${mm}mm"
+                        else -> if (isIndonesian) "Lega ${mm}mm" else "Wide ${mm}mm"
+                    }
+                } else {
+                    // Replace stale hardcoded 30mm/35mm in LLM label with the real adaptive focal length
+                    rawLabel.replace(Regex("\b\d{2,3}\s*mm\b", RegexOption.IGNORE_CASE), "${mm}mm")
                 }
                 out.add(
                     AiAngleOption(
-                        label = obj.optString("label").trim().ifBlank {
-                            if (i == 0) "Thirds 35mm" else if (i == 1) "Hero 50mm" else "Lega 28mm"
-                        },
+                        label = syncedLabel,
                         box = b,
                         zoom = z,
                         composition = comp,
@@ -1434,28 +1568,57 @@ object VisionAdvisorClient {
             }
         }
         if (out.isEmpty()) {
+            val mm1 = (23f * adaptiveZoom + 0.5f).toInt().coerceAtLeast(23)
+            val z2 = (kotlin.math.round((adaptiveZoom * 1.25f).coerceIn(1.3f, 4.5f) * 10f) / 10f)
+            val mm2 = (23f * z2 + 0.5f).toInt().coerceAtLeast(23)
+            val z3 = (kotlin.math.round((adaptiveZoom * 0.72f).coerceIn(1.0f, 2.8f) * 10f) / 10f)
+            val mm3 = (23f * z3 + 0.5f).toInt().coerceAtLeast(23)
+            val startCenter = category != SceneCategory.PORTRAIT && abs(fallbackBox.centerX - 0.5f) <= 0.16f
+            val sideX = if (fallbackBox.centerX >= 0.5f) 0.65f else 0.35f
             out.add(
                 AiAngleOption(
-                    label = "Thirds 35mm",
+                    label = if (startCenter) (if (isIndonesian) "Tengah ${mm1}mm" else "Center ${mm1}mm") else "Thirds ${mm1}mm",
                     box = fallbackBox,
-                    zoom = 1.5f,
-                    composition = "Rule of Thirds",
-                    tip = if (isIndonesian) "35mm menempatkan subjek di titik potong 1/3." else "35mm places subject on a third-point.",
-                    rule = CompositionRule.RULE_OF_THIRDS,
-                    targetX = 0.333f,
-                    targetY = 0.36f
+                    zoom = adaptiveZoom,
+                    composition = if (startCenter) "Center Hero" else "Rule of Thirds",
+                    tip = if (isIndonesian) {
+                        when {
+                            category == SceneCategory.PORTRAIT -> "${mm1}mm menjaga orang terlihat jelas dengan pemandangan tetap lega."
+                            fallbackSpan < 0.28f -> "Subjek jauh — otomatis zoom ke ${mm1}mm agar fokus."
+                            startCenter -> "${mm1}mm memusatkan subjek tepat di tengah dengan seimbang."
+                            else -> "${mm1}mm menempatkan subjek di titik potong 1/3."
+                        }
+                    } else "${mm1}mm balanced framing for subject and scene.",
+                    rule = if (startCenter) CompositionRule.CENTER_DOMINANT else CompositionRule.RULE_OF_THIRDS,
+                    targetX = if (startCenter) 0.50f else sideX,
+                    targetY = if (category == SceneCategory.PORTRAIT) 0.55f else 0.48f
                 )
             )
             out.add(
                 AiAngleOption(
-                    label = "Hero 50mm",
+                    label = if (startCenter) "Thirds ${mm2}mm" else (if (isIndonesian) "Tengah ${mm2}mm" else "Center ${mm2}mm"),
                     box = fallbackBox,
-                    zoom = 2.2f,
-                    composition = "Golden Ratio (Phi)",
-                    tip = if (isIndonesian) "50mm menonjolkan detail objek pada titik Golden Ratio." else "50mm highlights detail on a Golden Ratio point.",
-                    rule = CompositionRule.GOLDEN_RATIO,
-                    targetX = 0.618f,
-                    targetY = 0.382f
+                    zoom = z2,
+                    composition = if (startCenter) "Rule of Thirds" else "Center Hero",
+                    tip = if (isIndonesian) {
+                        if (startCenter) "${mm2}mm menggeser subjek ke garis 1/3 untuk kesan sinematik."
+                        else "${mm2}mm memusatkan subjek tepat di tengah bingkai."
+                    } else "Alternative balanced framing at ${mm2}mm.",
+                    rule = if (startCenter) CompositionRule.RULE_OF_THIRDS else CompositionRule.CENTER_DOMINANT,
+                    targetX = if (startCenter) sideX else 0.50f,
+                    targetY = 0.48f
+                )
+            )
+            out.add(
+                AiAngleOption(
+                    label = if (isIndonesian) "Lega ${mm3}mm" else "Wide ${mm3}mm",
+                    box = fallbackBox,
+                    zoom = z3,
+                    composition = "Negative Space",
+                    tip = if (isIndonesian) "${mm3}mm memberi ruang latar lebih luas di sekitar subjek." else "${mm3}mm opens wider context around the subject.",
+                    rule = CompositionRule.NEGATIVE_SPACE,
+                    targetX = 0.667f,
+                    targetY = 0.42f
                 )
             )
         }
@@ -1501,17 +1664,85 @@ object VisionAdvisorClient {
         return parsed
     }
 
-    private fun cropToActiveZoomRegion(source: Bitmap, currentZoom: Float): Bitmap {
-        if (currentZoom < 1.25f) return source
-        // Keep a 25% breathing margin around the active Zoom Box so AI sees what the user framed
-        // without getting hijacked by bright objects (like a TV/lamp) outside the Zoom Box.
-        val frac = (1.25f / currentZoom).coerceIn(0.38f, 1.0f)
-        if (frac >= 0.98f) return source
-        val cw = (source.width * frac).toInt().coerceIn(64, source.width)
-        val ch = (source.height * frac).toInt().coerceIn(64, source.height)
-        val left = ((source.width - cw) / 2).coerceAtLeast(0)
-        val top = ((source.height - ch) / 2).coerceAtLeast(0)
-        return runCatching { Bitmap.createBitmap(source, left, top, cw, ch) }.getOrDefault(source)
+    /**
+     * Builds an Invisible Outer Lookahead Window (+45% wider & taller than the visible white ZoomBox)
+     * so Vision AI inspects BOTH inside the white frame AND a generous invisible margin around it
+     * (spotting better angles, headroom, or subjects slightly outside the white frame).
+     */
+    private fun buildLookaheadCrop(source: Bitmap, currentZoom: Float): LookaheadCrop {
+        val safeZoom = currentZoom.coerceAtLeast(1.0f)
+        val whiteFrac = (1.0f / safeZoom).coerceIn(0.18f, 1.0f)
+        // Invisible outer lookahead margin: +45% beyond the visible white box, minimum 55% of full frame
+        val lookaheadFrac = if (safeZoom < 1.15f) 1.0f else (whiteFrac * 1.45f).coerceIn(0.55f, 1.0f)
+
+        if (lookaheadFrac >= 0.98f) {
+            val pad = ((1.0f - whiteFrac) * 0.5f).coerceIn(0f, 0.42f)
+            return LookaheadCrop(
+                bitmap = source,
+                offsetFracX = 0f,
+                offsetFracY = 0f,
+                scaleFracX = 1f,
+                scaleFracY = 1f,
+                whiteBoxLocalTop = pad,
+                whiteBoxLocalLeft = pad,
+                whiteBoxLocalBottom = (1f - pad).coerceIn(0.05f, 1f),
+                whiteBoxLocalRight = (1f - pad).coerceIn(0.05f, 1f)
+            )
+        }
+
+        val cw = (source.width * lookaheadFrac).toInt().coerceIn(64, source.width)
+        val ch = (source.height * lookaheadFrac).toInt().coerceIn(64, source.height)
+        val leftPx = ((source.width - cw) / 2).coerceAtLeast(0)
+        val topPx = ((source.height - ch) / 2).coerceAtLeast(0)
+        val cropped = runCatching { Bitmap.createBitmap(source, leftPx, topPx, cw, ch) }.getOrDefault(source)
+        if (cropped === source) {
+            val pad = ((1.0f - whiteFrac) * 0.5f).coerceIn(0f, 0.42f)
+            return LookaheadCrop(source, 0f, 0f, 1f, 1f, pad, pad, 1f - pad, 1f - pad)
+        }
+
+        val offX = leftPx.toFloat() / source.width.coerceAtLeast(1).toFloat()
+        val offY = topPx.toFloat() / source.height.coerceAtLeast(1).toFloat()
+        val scX = cw.toFloat() / source.width.coerceAtLeast(1).toFloat()
+        val scY = ch.toFloat() / source.height.coerceAtLeast(1).toFloat()
+        val wbLocalRatio = (whiteFrac / lookaheadFrac).coerceIn(0.25f, 0.95f)
+        val localPad = (1f - wbLocalRatio) * 0.5f
+        return LookaheadCrop(
+            bitmap = cropped,
+            offsetFracX = offX,
+            offsetFracY = offY,
+            scaleFracX = scX,
+            scaleFracY = scY,
+            whiteBoxLocalTop = localPad,
+            whiteBoxLocalLeft = localPad,
+            whiteBoxLocalBottom = 1f - localPad,
+            whiteBoxLocalRight = 1f - localPad
+        )
+    }
+
+    /**
+     * Maps normalized subject boxes detected inside the Invisible Outer Lookahead Window
+     * back into exact full-screen viewfinder coordinates (0..1) so yellow tracking boxes
+     * align pixel-perfectly with the live viewfinder even when zoomed in.
+     */
+    private fun remapLookaheadToFullScreen(result: AiFramingResult, crop: LookaheadCrop): AiFramingResult {
+        if (crop.scaleFracX >= 0.99f && crop.scaleFracY >= 0.99f) return result
+        fun remapBox(b: AiNormalizedBox): AiNormalizedBox = AiNormalizedBox(
+            top = (crop.offsetFracY + b.top * crop.scaleFracY).coerceIn(0.02f, 0.98f),
+            left = (crop.offsetFracX + b.left * crop.scaleFracX).coerceIn(0.02f, 0.98f),
+            bottom = (crop.offsetFracY + b.bottom * crop.scaleFracY).coerceIn(0.02f, 0.98f),
+            right = (crop.offsetFracX + b.right * crop.scaleFracX).coerceIn(0.02f, 0.98f)
+        ).clamped()
+
+        val mappedSubjects = result.subjects.map { sub ->
+            val fullSubBox = remapBox(sub.box)
+            sub.copy(
+                box = fullSubBox,
+                angles = sub.angles.map { ang ->
+                    ang.copy(box = remapBox(ang.box))
+                }
+            )
+        }
+        return result.copy(subjects = mappedSubjects)
     }
 
     private fun compressForUpload(source: Bitmap, maxDim: Int = 512, quality: Int = 68): ByteArray {

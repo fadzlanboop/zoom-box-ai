@@ -129,6 +129,7 @@ class UserPreferencesRepository(
         // public MediaStore mirror does.
         private val FAVORITE_PHOTOS = stringSetPreferencesKey("favorite_photos")
         private val DEFAULTS_V342_APPLIED = booleanPreferencesKey("defaults_v342_applied")
+        private val AI_HDR_ENABLED = booleanPreferencesKey("ai_hdr_enabled")
     }
 
     data class Settings(
@@ -143,6 +144,7 @@ class UserPreferencesRepository(
         val showGalleryFrame: Boolean = true,
         val selfTimerMode: Int = 0,
         val doubleExposureActive: Boolean = false,
+        val aiHdrEnabled: Boolean = true,
         val isFrontCamera: Boolean = false,
         val activeExtension: CaptureExtension = CaptureExtension.NONE,
         val selectedLensRole: LensRole = LensRole.PRIMARY,
@@ -166,6 +168,7 @@ class UserPreferencesRepository(
             showGalleryFrame = prefs[GALLERY_FRAME] ?: true,
             selfTimerMode = prefs[SELF_TIMER_MODE] ?: 0,
             doubleExposureActive = prefs[DOUBLE_EXPOSURE] ?: false,
+            aiHdrEnabled = prefs[AI_HDR_ENABLED] ?: true,
             isFrontCamera = prefs[IS_FRONT_CAMERA] ?: false,
             activeExtension = prefs[ACTIVE_EXTENSION]?.let { name ->
                 try { CaptureExtension.valueOf(name) } catch (_: Exception) { CaptureExtension.NONE }
@@ -276,9 +279,14 @@ class UserPreferencesRepository(
                 prefs[SELF_TIMER_MODE] = 0
                 prefs[FLASH_MODE] = 2
                 prefs[GALLERY_FRAME] = true
+                prefs[AI_HDR_ENABLED] = true
                 prefs[DEFAULTS_V342_APPLIED] = true
             }
         }
+    }
+
+    suspend fun saveAiHdrEnabled(enabled: Boolean) {
+        dataStore.edit { it[AI_HDR_ENABLED] = enabled }
     }
 
     suspend fun saveFavoritePhotoNames(names: Set<String>) {
