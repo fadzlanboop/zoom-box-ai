@@ -380,14 +380,14 @@ class AiSubjectTracker(context: Context? = null) {
             extractDescriptor(pixels, bestX, bestY, boxW, boxH, candR, candG, candB, candH)
             var bestScaleErr = descriptorDist(tR, tG, tB, tH, candR, candG, candB, candH)
             for (factor in floatArrayOf(0.90f, 1.12f)) {
-                val candW = (boxW * factor).coerceIn(0.12f, 0.80f)
-                val candH = (boxH * factor).coerceIn(0.12f, 0.84f)
-                extractDescriptor(pixels, bestX, bestY, candW, candH, candR, candG, candB, candH)
+                val candBoxW = (boxW * factor).coerceIn(0.12f, 0.80f)
+                val candBoxH = (boxH * factor).coerceIn(0.12f, 0.84f)
+                extractDescriptor(pixels, bestX, bestY, candBoxW, candBoxH, candR, candG, candB, candH)
                 val sErr = descriptorDist(tR, tG, tB, tH, candR, candG, candB, candH)
                 if (sErr < bestScaleErr - 0.012f) {
                     bestScaleErr = sErr
-                    fittedW = candW
-                    fittedH = candH
+                    fittedW = candBoxW
+                    fittedH = candBoxH
                 }
             }
         }

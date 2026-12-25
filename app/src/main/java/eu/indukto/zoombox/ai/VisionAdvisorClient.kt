@@ -1518,7 +1518,7 @@ object VisionAdvisorClient {
                             }
                             if (tY < 0.48f) tY = 0.55f
                         }
-                        SceneCategory.ARCHITECTURE, SceneCategory.OBJECT, SceneCategory.FOOD, SceneCategory.MACRO -> {
+                        SceneCategory.TREE_ARCH, SceneCategory.OBJECT -> {
                             // If subject is naturally centered or user tapped center, honor Center Hero cleanly
                             if (nearCenter && (rule == CompositionRule.CENTER_DOMINANT || rule == CompositionRule.SYMMETRY_LEADING || abs(tX - 0.5f) < 0.08f)) {
                                 tX = 0.50f
