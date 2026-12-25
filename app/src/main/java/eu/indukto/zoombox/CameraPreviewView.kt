@@ -305,21 +305,6 @@ fun CameraPreviewView(
     // streamed left the launch viewfinder black, so the swap happens on the
     // first graded look instead (covered by the still frame below).
     var glMounted by remember { mutableStateOf(false) }
-    // Always read from the ACTUAL currently-bound live preview surface (boundRouteFiltered && !forceStockFallback).
-    // Reading normalPreviewView when CameraX is streaming to lutPreviewView (e.g. Standard look after a filter switch)
-    // returned a stale frozen frame from minutes ago, causing wrong AI detections and stuck tracking!
-    LaunchedEffect(lutPreviewView, normalPreviewView, boundRouteFiltered, forceStockFallback, effectiveFiltered) {
-        val useGlLive = (boundRouteFiltered ?: effectiveFiltered) && !forceStockFallback
-        onSnapshotProviderReady?.invoke {
-            val primary = runCatching {
-                if (useGlLive) lutPreviewView.bitmap else normalPreviewView.bitmap
-            }.getOrNull()
-            primary ?: runCatching {
-                if (useGlLive) normalPreviewView.bitmap else lutPreviewView.bitmap
-            }.getOrNull()
-        }
-    }
-
     LaunchedEffect(lutPreviewView) {
         if (!glMounted) {
             delay(GL_MOUNT_DELAY_MS)
@@ -372,6 +357,22 @@ fun CameraPreviewView(
     // it against `useFilteredPreview` so a look switch updates the surface
     // provider instead of re-opening the camera.
     var boundRouteFiltered by remember { mutableStateOf<Boolean?>(null) }
+
+    // Always read from the ACTUAL currently-bound live preview surface (boundRouteFiltered && !forceStockFallback).
+    // Reading normalPreviewView when CameraX is streaming to lutPreviewView (e.g. Standard look after a filter switch)
+    // returned a stale frozen frame from minutes ago, causing wrong AI detections and stuck tracking!
+    LaunchedEffect(lutPreviewView, normalPreviewView, boundRouteFiltered, forceStockFallback, effectiveFiltered) {
+        val useGlLive = (boundRouteFiltered ?: effectiveFiltered) && !forceStockFallback
+        onSnapshotProviderReady?.invoke {
+            val primary = runCatching {
+                if (useGlLive) lutPreviewView.bitmap else normalPreviewView.bitmap
+            }.getOrNull()
+            primary ?: runCatching {
+                if (useGlLive) normalPreviewView.bitmap else lutPreviewView.bitmap
+            }.getOrNull()
+        }
+    }
+
 
     // Cache the lens catalog across recompositions. LensCatalog.enumerate()
     // blocks while reading Camera2 characteristics for every camera on the
