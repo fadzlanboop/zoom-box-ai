@@ -252,8 +252,9 @@ class LutPreviewView(
         renderer.setFlipH(flip)
     }
 
-    /** Ask for one [onFirstFrame] callback on the next presented frame. */
+    /** Ask for one [onFirstFrame] callback on the next REAL camera frame. */
     fun armFirstFrame() {
+        renderer.resetCameraFrameFlag()
         firstFrameArmed = true
     }
 
@@ -503,6 +504,13 @@ class LutPreviewView(
             return
         }
         failedDraws = 0
+        // Never paint or announce a "first frame" before CameraX has actually
+        // delivered at least one real frame to SurfaceTexture (prevents premature
+        // black-frame draws triggered by LUT/param crossfade animations during
+        // Standard -> first-LUT route swaps).
+        if (!renderer.hasCameraFrame) {
+            return
+        }
         try {
             renderer.drawFrame()
         } catch (e: Exception) {

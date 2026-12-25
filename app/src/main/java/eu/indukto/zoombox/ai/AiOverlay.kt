@@ -671,16 +671,67 @@ fun AiViewfinderOverlay(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
-                Text(
-                    text = bannerText,
-                    color = Color.White,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = 15.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                val postureHint: Pair<String, Color>? = if (aiState.stage == AiFlowStage.ALIGN_CAMERA && levelState.hasSensor && result != null) {
+                    val p = levelState.pitchDegrees
+                    when (result.rule) {
+                        CompositionRule.FLAT_LAY_OVERHEAD -> {
+                            if (p > -74f) {
+                                (if (isIndonesian) "Arahkan HP tegak lurus 90° ke bawah (Flat-Lay)" else "Point phone straight down 90° (Flat-Lay)") to AccentYellow
+                            } else {
+                                (if (isIndonesian) "Sudut Flat-Lay 90° pas ✓" else "90° Flat-Lay angle ideal ✓") to LevelGreen
+                            }
+                        }
+                        CompositionRule.LOW_ANGLE_HERO -> {
+                            if (p < 8f) {
+                                (if (isIndonesian) "Rendahkan HP & dongakkan sedikit ke atas" else "Lower phone & tilt slightly upward") to AccentYellow
+                            } else {
+                                (if (isIndonesian) "Sudut Low-Angle pas ✓" else "Low-angle tilt ideal ✓") to LevelGreen
+                            }
+                        }
+                        CompositionRule.RULE_OF_THIRDS,
+                        CompositionRule.PORTRAIT_EYE_LINE,
+                        CompositionRule.SYMMETRY_LEADING,
+                        CompositionRule.GOLDEN_RATIO,
+                        CompositionRule.NEGATIVE_SPACE,
+                        CompositionRule.HORIZON_LOW_SKY,
+                        CompositionRule.HORIZON_HIGH_LAND,
+                        CompositionRule.COMBINED_THIRDS_HORIZON -> {
+                            if (p < -24f && p > -72f) {
+                                val deg = abs(p).roundToInt()
+                                (if (isIndonesian) "Tegakkan HP sejajar subjek (miring ${deg}° ke bawah)" else "Hold phone upright at subject level (${deg}° tilt down)") to AccentYellow
+                            } else if (abs(p) <= 18f && isLevel) {
+                                (if (isIndonesian) "Posisi HP tegak & lurus ✓" else "Phone upright & level ✓") to LevelGreen
+                            } else null
+                        }
+                        else -> null
+                    }
+                } else null
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = bannerText,
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 15.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (postureHint != null) {
+                        Text(
+                            text = postureHint.first,
+                            color = postureHint.second,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 if (aiState.stage == AiFlowStage.ALIGN_CAMERA) {
                     Text(
                         text = stringResource(R.string.ai_btn_lock_now),

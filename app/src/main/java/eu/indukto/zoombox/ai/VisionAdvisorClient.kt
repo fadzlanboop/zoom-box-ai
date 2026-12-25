@@ -58,7 +58,8 @@ object VisionAdvisorClient {
         currentZoom: Float,
         isIndonesian: Boolean,
         lighting: SceneLightingProfile? = null,
-        learnedStyleHint: String = ""
+        learnedStyleHint: String = "",
+        anchorPitch: Float = 0f
     ): String {
         val lang = if (isIndonesian) "Bahasa Indonesia" else "English"
         val zStr = String.format(Locale.US, "%.1f", currentZoom)
@@ -69,8 +70,15 @@ object VisionAdvisorClient {
             if (lighting?.isLowLight == true) add("LOW_LIGHT")
             if (lighting?.hasNaturalFrameGap == true) add("NATURAL_FRAME_GAP")
         }.joinToString(",").ifBlank { "BALANCED" }
+        val pitchTag = when {
+            anchorPitch < -68f -> "FLAT_LAY_90_OVERHEAD"
+            anchorPitch < -22f -> "TILTED_DOWN_${abs(anchorPitch).toInt()}DEG"
+            anchorPitch > 18f -> "LOW_ANGLE_UP_${anchorPitch.toInt()}DEG"
+            else -> "UPRIGHT_EYE_LEVEL"
+        }
         val taste = if (learnedStyleHint.isNotBlank()) " $learnedStyleHint" else ""
-        return "Master editorial & National Geographic photographer AI director (zoom ${zStr}x, base 23mm, light=$lightTags).$taste " +
+        return "Master editorial & National Geographic photographer AI director (zoom ${zStr}x, base 23mm, light=$lightTags, cameraPitch=$pitchTag).$taste " +
+            "POSTURE RULE: If cameraPitch is TILTED_DOWN on a standing object/person/product where Rule of Thirds, Portrait Eye-Line, or Symmetry looks cleaner upright, tell the user in angleTip to lower & hold the phone UPRIGHT at subject level (Tegakkan & rendahkan HP sejajar subjek). Use FLAT_LAY_OVERHEAD only for 90° top-down tabletop shots and LOW_ANGLE_HERO for upward heroic angles. " +
             "STEP 1 (DETECT): Identify ONLY the 1 main subject the user is currently aiming at near the center/Zoom Box (never generic 'Objek'). " +
             "STEP 2 (FINAL EDITORIAL PLACEMENT — DO NOT ALWAYS CENTER!): Follow world-class internet photography composition standards for targetX/targetY (where the subject SHOULD sit in the final shot): " +
             "For person + scenery / environmental portrait / landscape / travel / minimalist shots, place the subject OFF-CENTER on left third (targetX=0.33) or right third (targetX=0.67) and lower (targetY=0.58-0.66) so the scenery/sky/view dominates 2/3 of the frame (open side = 2/3 breathing room & look-space, wide 1.0-1.4x)! " +
@@ -103,7 +111,7 @@ object VisionAdvisorClient {
                 val now = System.currentTimeMillis()
                 if (now >= primaryQuotaBlockedUntilMs) {
                     val primaryAi = runCatching {
-                        val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian, lighting, learnedStyleHint), "UTF-8")
+                        val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian, lighting, learnedStyleHint, anchorPitch), "UTF-8")
                         val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
                         val url = "$XRINA_BASE/ai/chatgpt?text=$encodedPrompt&image=$encodedImage"
                         val body = httpGetString(url)

@@ -642,17 +642,20 @@ fun CameraPreviewView(
     // 2-tier Blackscreen Watchdog for GL LUT preview (OEM Camera2 HAL & GPU resilience):
     // Tier 1 (900ms): force clean CameraX rebind if in-place surface swap delivered 0 frames.
     // Tier 2 (+1100ms): seamlessly fall back to stock PreviewView so viewfinder NEVER stays black.
-    // Reset GL frame readiness whenever lens/front/filter route changes so watchdog catches every blackscreen
-    LaunchedEffect(isFrontCamera, selectedLensRole, activeLut, effectiveFiltered) {
+    // Reset GL frame readiness ONLY when the camera session or route actually changes
+    // (never on ordinary LUT-to-LUT swipes where the GL stream is already live).
+    LaunchedEffect(isFrontCamera, selectedLensRole, effectiveFiltered) {
         if (effectiveFiltered) {
             glFirstFrameArrived = false
             glRebindAttempted = false
             lutPreviewView.armFirstFrame()
         }
     }
-    LaunchedEffect(boundRouteFiltered, glRebindAttempted, forceStockFallback, activeLut, isFrontCamera) {
+    LaunchedEffect(boundRouteFiltered, glRebindAttempted, forceStockFallback, isFrontCamera, selectedLensRole) {
         if (boundRouteFiltered == true && !forceStockFallback) {
-            delay(if (!glRebindAttempted) 900L else 1000L)
+            // Tier 1 (450ms): fast recovery if OEM HAL stalls in-place surface swap (covered by routeCover!)
+            // Tier 2 (+1200ms): cleanly fall back to stock PreviewView if GL still has 0 real frames or black pixels
+            delay(if (!glRebindAttempted) 450L else 1200L)
             val frameIsBlack = !glFirstFrameArrived || isPreviewBitmapBlack(runCatching { lutPreviewView.bitmap }.getOrNull())
             if (boundRouteFiltered == true && frameIsBlack) {
                 if (!glRebindAttempted) {
@@ -938,7 +941,7 @@ fun CameraPreviewView(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        alpha = if (boundRouteFiltered == true && !forceStockFallback) 1f else 0.01f
+                        alpha = if (boundRouteFiltered == true && glFirstFrameArrived && !forceStockFallback) 1f else 0.01f
                     }
             )
         }
@@ -961,7 +964,7 @@ fun CameraPreviewView(
 private const val GL_MOUNT_DELAY_MS = 700L
 
 /** Upper bound for holding the outgoing route's frame over a covered swap. */
-private const val GL_COVER_TIMEOUT_MS = 1_200L
+private const val GL_COVER_TIMEOUT_MS = 2_200L
 
 private fun isPreviewBitmapBlack(bmp: Bitmap?): Boolean {
     if (bmp == null || bmp.width <= 0 || bmp.height <= 0) return true

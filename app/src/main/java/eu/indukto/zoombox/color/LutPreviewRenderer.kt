@@ -312,7 +312,16 @@ class LutPreviewRenderer(
     // ------------------------------------------------------------------
     // SurfaceTexture.OnFrameAvailableListener
 
+    @Volatile
+    var hasCameraFrame: Boolean = false
+        private set
+
+    fun resetCameraFrameFlag() {
+        hasCameraFrame = false
+    }
+
     override fun onFrameAvailable(surfaceTexture: SurfaceTexture?) {
+        hasCameraFrame = true
         onRequestRender()
     }
 
@@ -328,6 +337,7 @@ class LutPreviewRenderer(
      * which the existing rebind path already handles.
      */
     fun onGlContextCreated() {
+        hasCameraFrame = false
         // A fresh EGL context invalidates everything from the previous one.
         // Release the old SurfaceTexture first, then delete any resources that
         // still belong to the current context. Deletion is harmless after a
@@ -745,6 +755,7 @@ class LutPreviewRenderer(
 
     /** Releases the SurfaceTexture and all GL resources when the camera session is torn down. */
     fun releaseSurfaceTexture() {
+        hasCameraFrame = false
         val st = surfaceTexture
         if (st != null) {
             try { st.setOnFrameAvailableListener(null) } catch (_: Exception) {}
