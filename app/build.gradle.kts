@@ -12,8 +12,9 @@ android {
     applicationId = "eu.indukto.zoombox"
     minSdk = 29
     targetSdk = 36
-    versionCode = 10
-    versionName = "1.4"
+    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+    versionCode = 30280 + ciRunNumber
+    versionName = if (ciRunNumber > 0) "3.2.8-b$ciRunNumber" else "3.2.8"
   }
 
   // Release keystore credentials come from environment variables.
@@ -22,7 +23,7 @@ android {
   // keystore file plus both passwords are actually present.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/signing/zoombox-release.jks"
       storeFile = file(keystorePath)
       storePassword = System.getenv("STORE_PASSWORD")
       keyAlias = System.getenv("KEY_ALIAS") ?: "upload"
@@ -36,7 +37,7 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/signing/zoombox-release.jks"
       val hasReleaseKey = !System.getenv("STORE_PASSWORD").isNullOrEmpty()
         && !System.getenv("KEY_PASSWORD").isNullOrEmpty()
         && file(keystorePath).exists()
