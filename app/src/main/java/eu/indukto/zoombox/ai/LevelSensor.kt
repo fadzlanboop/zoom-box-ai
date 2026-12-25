@@ -74,6 +74,8 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
         var lastYaw = 0f
         var lastPitch = 0f
         var lastRoll = 0f
+        var currentSnapDeg = 0
+        var lastSnapDeg = 0
         val alpha = 0.34f
 
         val listener = object : SensorEventListener {
@@ -122,7 +124,33 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
 
                     if (rawYaw.isNaN() || rawPitch.isNaN() || rawRoll.isNaN()) return
 
-                    val clampedRoll = rawRoll.coerceIn(-45f, 45f)
+                    // Full 360° orientation snapping (Portrait 0°, Landscape Left +90°, Landscape Right -90°, Upside-Down 180°)
+                    // with hysteresis deadband so holding near ±45° does not jitter, and flat-lay guard (|pitch| > 70°).
+                    val prevSnapDeg = currentSnapDeg
+                    if (abs(rawPitch) <= 70f) {
+                        if (!initialized) {
+                            currentSnapDeg = when {
+                                abs(rawRoll) <= 45f -> 0
+                                rawRoll > 45f && rawRoll < 135f -> 90
+                                rawRoll < -45f && rawRoll > -135f -> -90
+                                else -> 180
+                            }
+                        } else {
+                            currentSnapDeg = when {
+                                rawRoll in -35f..35f -> 0
+                                rawRoll in 55f..125f -> 90
+                                rawRoll in -125f..-55f -> -90
+                                abs(rawRoll) >= 145f -> 180
+                                else -> currentSnapDeg
+                            }
+                        }
+                    }
+
+                    var relRoll = if (abs(rawPitch) > 70f) 0f else (rawRoll - currentSnapDeg)
+                    while (relRoll > 180f) relRoll -= 360f
+                    while (relRoll < -180f) relRoll += 360f
+                    val clampedRoll = relRoll.coerceIn(-45f, 45f)
+
                     if (!initialized) {
                         smoothYaw = rawYaw
                         smoothPitch = rawPitch
@@ -134,18 +162,25 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                         while (dyaw < -180f) dyaw += 360f
                         smoothYaw += dyaw * alpha
                         smoothPitch += (rawPitch - smoothPitch) * alpha
-                        smoothRoll += (clampedRoll - smoothRoll) * alpha
+                        smoothRoll = if (currentSnapDeg != prevSnapDeg) {
+                            clampedRoll
+                        } else {
+                            smoothRoll + (clampedRoll - smoothRoll) * alpha
+                        }
                     }
 
                     val nowNs = event.timestamp
-                    val movedEnough = abs(smoothYaw - lastYaw) >= 0.20f ||
+                    val snapChanged = currentSnapDeg != lastSnapDeg
+                    val movedEnough = snapChanged ||
+                        abs(smoothYaw - lastYaw) >= 0.20f ||
                         abs(smoothPitch - lastPitch) >= 0.20f ||
                         abs(smoothRoll - lastRoll) >= 0.25f
-                    if (lastEmitNs == 0L || (nowNs - lastEmitNs >= 16_000_000L && movedEnough)) {
+                    if (lastEmitNs == 0L || snapChanged || (nowNs - lastEmitNs >= 16_000_000L && movedEnough)) {
                         lastEmitNs = nowNs
                         lastYaw = smoothYaw
                         lastPitch = smoothPitch
                         lastRoll = smoothRoll
+                        lastSnapDeg = currentSnapDeg
                         val isLevel = abs(smoothRoll) <= 1.8f
                         state.value = LevelState(
                             yawDegrees = smoothYaw,
@@ -153,7 +188,8 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                             pitchDegrees = smoothPitch,
                             isLevel = isLevel,
                             hasSensor = true,
-                            sensorSource = sourceLabel
+                            sensorSource = sourceLabel,
+                            orientationSnapDeg = currentSnapDeg
                         )
                     }
                 }

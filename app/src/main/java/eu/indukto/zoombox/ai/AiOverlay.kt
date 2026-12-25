@@ -457,6 +457,8 @@ fun AiViewfinderOverlay(
     // Softened gain (28° span) & anchored to activeAngle's photographer target point (targetX, targetY)
     var alignNormX = 0f
     var alignNormY = 0f
+    var userAlignX = 0f
+    var userAlignY = 0f
     var alignDist = 1f
     var liveAnchorYaw by remember(aiState.stage, result?.selectedSubjectIndex, result?.selectedAngleIndex) {
         mutableStateOf<Float?>(null)
@@ -474,25 +476,43 @@ fun AiViewfinderOverlay(
 
         // Anchor target to the pro-photographer composition point (targetX, targetY) —
         // supports off-center Rule of Thirds / Negative Space / Scenic Dominance (left/right/lower third)
-        // as well as centered symmetry/frame-in-frame when the scene calls for it.
+        // as well as centered symmetry/frame-in-frame in ALL 360° orientations (Portrait, Landscape L/R, 180°).
         val desiredX = result.activeAngle.targetX.coerceIn(0.24f, 0.76f)
         val desiredY = result.activeAngle.targetY.coerceIn(0.26f, 0.74f)
-        val targetOffsetX = (result.box.centerX - desiredX) * 1.25f
-        val targetOffsetY = (result.box.centerY - desiredY) * 1.25f
+        val sox = (result.box.centerX - desiredX) * 1.25f
+        val soy = (result.box.centerY - desiredY) * 1.25f
+
+        val snapDeg = levelState.orientationSnapDeg
+        val (initUserX, initUserY) = when (snapDeg) {
+            90 -> soy to -sox
+            -90 -> -soy to sox
+            180 -> -sox to -soy
+            else -> sox to soy
+        }
 
         var dyaw = levelState.yawDegrees - baseYaw
         while (dyaw > 180f) dyaw -= 360f
         while (dyaw < -180f) dyaw += 360f
         val dpitch = (levelState.pitchDegrees - basePitch).coerceIn(-45f, 45f)
 
-        // Verified via full 3D matrix simulation against Direct Vector Math in LevelSensor.kt:
-        // Turn phone LEFT  -> dyaw < 0   -> -dyaw/32 > 0 (LEFT white box slides RIGHT into center!)
-        // Turn phone RIGHT -> dyaw > 0   -> -dyaw/32 < 0 (RIGHT white box slides LEFT into center!)
-        // Tilt camera UP   -> dpitch > 0 -> +dpitch/32 > 0 (UPPER white box slides DOWN into center!)
-        // Tilt camera DOWN -> dpitch < 0 -> +dpitch/32 < 0 (LOWER white box slides UP into center!)
-        alignNormX = (targetOffsetX - dyaw / 16f).coerceIn(-0.85f, 0.85f)
-        alignNormY = (targetOffsetY + dpitch / 16f).coerceIn(-0.85f, 0.85f)
-        alignDist = hypot(alignNormX, alignNormY)
+        // Verified via 4-orientation 3D matrix simulation against Direct Vector Math in LevelSensor.kt:
+        // In user-upright space:
+        // Turn phone LEFT  -> dyaw < 0   -> -dyaw/16 > 0 (LEFT box slides RIGHT into target)
+        // Turn phone RIGHT -> dyaw > 0   -> -dyaw/16 < 0 (RIGHT box slides LEFT into target)
+        // Tilt camera UP   -> dpitch > 0 -> +dpitch/16 > 0 (UPPER box slides DOWN into target)
+        // Tilt camera DOWN -> dpitch < 0 -> +dpitch/16 < 0 (LOWER box slides UP into target)
+        userAlignX = (initUserX - dyaw / 16f).coerceIn(-0.85f, 0.85f)
+        userAlignY = (initUserY + dpitch / 16f).coerceIn(-0.85f, 0.85f)
+
+        val (sxAlign, syAlign) = when (snapDeg) {
+            90 -> -userAlignY to userAlignX
+            -90 -> userAlignY to -userAlignX
+            180 -> -userAlignX to -userAlignY
+            else -> userAlignX to userAlignY
+        }
+        alignNormX = sxAlign
+        alignNormY = syAlign
+        alignDist = hypot(userAlignX, userAlignY)
     }
 
     // Hold steady inside the target square for 420ms -> trigger "TING!" lock-on + Auto-Zoom
@@ -586,22 +606,28 @@ fun AiViewfinderOverlay(
                 val color = if (isLevel) LevelGreen.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.50f)
                 val stroke = if (isLevel) 2.2.dp.toPx() else 1.4.dp.toPx()
 
+                val snapRad = Math.toRadians(levelState.orientationSnapDeg.toDouble())
+                val sCos = kotlin.math.cos(snapRad).toFloat()
+                val sSin = kotlin.math.sin(snapRad).toFloat()
+                val tickInner = halfLen + 4.dp.toPx()
+                val tickOuter = halfLen + 14.dp.toPx()
+
                 drawLine(
                     color = Color.White.copy(alpha = 0.35f),
-                    start = Offset(cx - halfLen - 14.dp.toPx(), cy),
-                    end = Offset(cx - halfLen - 4.dp.toPx(), cy),
+                    start = Offset(cx - sCos * tickOuter, cy - sSin * tickOuter),
+                    end = Offset(cx - sCos * tickInner, cy - sSin * tickInner),
                     strokeWidth = 1.5.dp.toPx(),
                     cap = StrokeCap.Round
                 )
                 drawLine(
                     color = Color.White.copy(alpha = 0.35f),
-                    start = Offset(cx + halfLen + 4.dp.toPx(), cy),
-                    end = Offset(cx + halfLen + 14.dp.toPx(), cy),
+                    start = Offset(cx + sCos * tickInner, cy + sSin * tickInner),
+                    end = Offset(cx + sCos * tickOuter, cy + sSin * tickOuter),
                     strokeWidth = 1.5.dp.toPx(),
                     cap = StrokeCap.Round
                 )
 
-                val rad = Math.toRadians(animatedRoll.toDouble())
+                val rad = Math.toRadians((levelState.orientationSnapDeg + animatedRoll).toDouble())
                 val dx = (kotlin.math.cos(rad) * halfLen).toFloat()
                 val dy = (kotlin.math.sin(rad) * halfLen).toFloat()
                 drawLine(
@@ -626,14 +652,14 @@ fun AiViewfinderOverlay(
                     stringResource(R.string.ai_stage_align_no_sensor)
                 } else if (isInsideTarget) {
                     if (isIndonesian) "Pas! Tahan sebentar...$suffix" else "Locked! Hold steady...$suffix"
-                } else if (abs(alignNormX) >= abs(alignNormY)) {
-                    if (alignNormX < 0f) {
+                } else if (abs(userAlignX) >= abs(userAlignY)) {
+                    if (userAlignX < 0f) {
                         if (isIndonesian) "← Geser HP ke kiri$suffix" else "← Pan camera left$suffix"
                     } else {
                         if (isIndonesian) "→ Geser HP ke kanan$suffix" else "→ Pan camera right$suffix"
                     }
                 } else {
-                    if (alignNormY < 0f) {
+                    if (userAlignY < 0f) {
                         if (isIndonesian) "↑ Arahkan HP ke atas$suffix" else "↑ Tilt camera up$suffix"
                     } else {
                         if (isIndonesian) "↓ Arahkan HP ke bawah$suffix" else "↓ Tilt camera down$suffix"

@@ -3,6 +3,7 @@ package eu.indukto.zoombox.ai
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -66,7 +67,8 @@ object VisionAdvisorClient {
         isIndonesian: Boolean,
         lighting: SceneLightingProfile? = null,
         learnedStyleHint: String = "",
-        anchorPitch: Float = 0f
+        anchorPitch: Float = 0f,
+        orientationSnapDeg: Int = 0
     ): String {
         val lang = if (isIndonesian) "Bahasa Indonesia" else "English"
         val zStr = String.format(Locale.US, "%.1f", currentZoom)
@@ -84,7 +86,8 @@ object VisionAdvisorClient {
             else -> "UPRIGHT_EYE_LEVEL"
         }
         val taste = if (learnedStyleHint.isNotBlank()) " $learnedStyleHint" else ""
-        return "Pro photographer AI (zoom ${zStr}x, base 23mm, light=$lightTags, pitch=$pitchTag).$taste " +
+        val orientTag = if (orientationSnapDeg == 90 || orientationSnapDeg == -90) "LANDSCAPE_WIDE" else "PORTRAIT_VERTICAL"
+        return "Pro photographer AI (zoom ${zStr}x, base 23mm, orient=$orientTag, light=$lightTags, pitch=$pitchTag).$taste " +
             "1) Detect ONLY the 1 main subject near center/Zoom Box (exact name, never 'Objek'). " +
             "2) Place off-center for scenery/portrait/minimalist (targetX=0.33 or 0.67, targetY=0.58-0.66 so scenery dominates 2/3); center (0.5,0.45) ONLY for symmetry/frame-in-frame/flat-lay/macro. " +
             "3) If pitch=TILTED_DOWN on standing object/person, advise upright eye-level in angleTip. Pick best zoom (1.0=23mm wide, 1.3=30mm, 1.5=35mm, 2.2=50mm, 2.8=65mm). " +
@@ -99,13 +102,16 @@ object VisionAdvisorClient {
         anchorYaw: Float = 0f,
         anchorPitch: Float = 0f,
         isIndonesian: Boolean = true,
-        learnedStyleHint: String = ""
+        learnedStyleHint: String = "",
+        orientationSnapDeg: Int = 0
     ): Result<AiFramingResult> = withContext(Dispatchers.IO) {
         runCatching {
             val startMs = System.currentTimeMillis()
             val activeBitmap = cropToActiveZoomRegion(bitmap, currentZoom)
-            val lighting = analyzeLightingAndGaps(activeBitmap)
-            val jpegBytes = compressForUpload(activeBitmap, maxDim = 384, quality = 56)
+            val uprightBitmap = rotateBitmapUpright(activeBitmap, orientationSnapDeg)
+            try {
+            val lighting = analyzeLightingAndGaps(uprightBitmap)
+            val jpegBytes = compressForUpload(uprightBitmap, maxDim = 384, quality = 56)
 
             val onlineResult = withTimeoutOrNull(GLOBAL_AI_DEADLINE_MS) {
                 val publicUrl = uploadTemporaryImageFast(jpegBytes) ?: return@withTimeoutOrNull null
@@ -114,7 +120,7 @@ object VisionAdvisorClient {
                 val now = System.currentTimeMillis()
                 if (now >= primaryQuotaBlockedUntilMs) {
                     val primaryAi = runCatching {
-                        val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian, lighting, learnedStyleHint, anchorPitch), "UTF-8")
+                        val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian, lighting, learnedStyleHint, anchorPitch, orientationSnapDeg), "UTF-8")
                         val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
                         val url = "$XRINA_BASE/ai/chatgpt?text=$encodedPrompt&image=$encodedImage"
                         val body = httpGetString(url)
@@ -138,7 +144,7 @@ object VisionAdvisorClient {
                             anchorPitch = anchorPitch,
                             isIndonesian = isIndonesian,
                             lighting = lighting,
-                            bitmap = bitmap,
+                            bitmap = uprightBitmap,
                             sourceMode = "AI"
                         )
                     }.onFailure { e ->
@@ -182,7 +188,7 @@ object VisionAdvisorClient {
                                     anchorPitch = anchorPitch,
                                     isIndonesian = isIndonesian,
                                     lighting = lighting,
-                                    bitmap = bitmap,
+                                    bitmap = uprightBitmap,
                                     sourceMode = "AI"
                                 )
                             }.getOrNull()
@@ -195,7 +201,7 @@ object VisionAdvisorClient {
                         Regex("\\b(between|through|framed|palm|palms|monument|tower|monas|arch|pillars|columns|foliage|canopy|alley|corridor|sela|di antara)\\b", RegexOption.IGNORE_CASE).containsMatchIn(desc)
                     val detectedNames = extractMultiSubjectsFromDescription(desc, sceneCategory, isIndonesian)
                     buildMultiObjectProResult(
-                        bitmap = bitmap,
+                        bitmap = uprightBitmap,
                         subjectNames = detectedNames,
                         sceneCategory = sceneCategory,
                         currentZoom = currentZoom,
@@ -209,10 +215,10 @@ object VisionAdvisorClient {
                 }.getOrNull()
                 visionResult
             }
-            if (onlineResult != null) return@runCatching onlineResult
+            if (onlineResult != null) return@runCatching mapResultToScreenCoords(onlineResult, orientationSnapDeg)
 
             // Tier 3: Instant On-Device Pro Photographer Engine (Lighting + Natural Gaps + Sky/Landscape/Object)
-            val offlineCategory = detectOfflineSceneCategory(bitmap, lighting)
+            val offlineCategory = detectOfflineSceneCategory(uprightBitmap, lighting)
             val offlineName = when {
                 lighting.hasNaturalFrameGap && offlineCategory != SceneCategory.OBJECT ->
                     if (isIndonesian) "Bingkai Alami" else "Natural Frame"
@@ -221,8 +227,8 @@ object VisionAdvisorClient {
                 offlineCategory == SceneCategory.COMBINED -> if (isIndonesian) "Pemandangan & Bingkai" else "Scenic Frame"
                 else -> if (isIndonesian) "Subjek Utama" else "Main Subject"
             }
-            buildMultiObjectProResult(
-                bitmap = bitmap,
+            val offlineRes = buildMultiObjectProResult(
+                bitmap = uprightBitmap,
                 subjectNames = listOf(offlineName),
                 sceneCategory = offlineCategory,
                 currentZoom = currentZoom,
@@ -233,7 +239,71 @@ object VisionAdvisorClient {
                 hasNaturalFrameCue = lighting.hasNaturalFrameGap,
                 sourceMode = "AI"
             )
+            mapResultToScreenCoords(offlineRes, orientationSnapDeg)
+            } finally {
+                if (uprightBitmap !== activeBitmap) {
+                    runCatching { uprightBitmap.recycle() }
+                }
+            }
         }
+    }
+
+    private fun rotateBitmapUpright(source: Bitmap, snapDeg: Int): Bitmap {
+        if (snapDeg == 0) return source
+        return runCatching {
+            val matrix = Matrix().apply { postRotate(-snapDeg.toFloat()) }
+            Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        }.getOrDefault(source)
+    }
+
+    private fun mapUprightPointToScreen(ux: Float, uy: Float, snapDeg: Int): Pair<Float, Float> = when (snapDeg) {
+        90 -> (1f - uy).coerceIn(0f, 1f) to ux.coerceIn(0f, 1f)
+        -90 -> uy.coerceIn(0f, 1f) to (1f - ux).coerceIn(0f, 1f)
+        180 -> (1f - ux).coerceIn(0f, 1f) to (1f - uy).coerceIn(0f, 1f)
+        else -> ux.coerceIn(0f, 1f) to uy.coerceIn(0f, 1f)
+    }
+
+    private fun mapUprightBoxToScreen(box: AiNormalizedBox, snapDeg: Int): AiNormalizedBox = when (snapDeg) {
+        90 -> AiNormalizedBox(
+            top = box.left,
+            left = 1f - box.bottom,
+            bottom = box.right,
+            right = 1f - box.top
+        ).clamped()
+        -90 -> AiNormalizedBox(
+            top = 1f - box.right,
+            left = box.top,
+            bottom = 1f - box.left,
+            right = box.bottom
+        ).clamped()
+        180 -> AiNormalizedBox(
+            top = 1f - box.bottom,
+            left = 1f - box.right,
+            bottom = 1f - box.top,
+            right = 1f - box.left
+        ).clamped()
+        else -> box
+    }
+
+    private fun mapResultToScreenCoords(result: AiFramingResult, snapDeg: Int): AiFramingResult {
+        if (snapDeg == 0) return result.copy(orientationSnapDeg = 0)
+        val mappedSubjects = result.subjects.map { sub ->
+            sub.copy(
+                box = mapUprightBoxToScreen(sub.box, snapDeg),
+                angles = sub.angles.map { ang ->
+                    val (sx, sy) = mapUprightPointToScreen(ang.targetX, ang.targetY, snapDeg)
+                    ang.copy(
+                        box = mapUprightBoxToScreen(ang.box, snapDeg),
+                        targetX = sx,
+                        targetY = sy
+                    )
+                }
+            )
+        }
+        return result.copy(
+            subjects = mappedSubjects,
+            orientationSnapDeg = snapDeg
+        )
     }
 
     suspend fun removeBackgroundForGhost(bitmap: Bitmap): Result<Bitmap> = withContext(Dispatchers.IO) {

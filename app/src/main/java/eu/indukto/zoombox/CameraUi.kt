@@ -2750,6 +2750,7 @@ fun CameraActiveScreen(
                 val currentZoomNow = viewModel.digitalZoomRatio.value
                 val snapYaw = levelState.yawDegrees
                 val snapPitch = levelState.pitchDegrees
+                val snapOrient = levelState.orientationSnapDeg
                 aiScope.launch {
                     val snap = snapshotProviderRef.value?.invoke() ?: run {
                         kotlinx.coroutines.delay(160)
@@ -2770,7 +2771,8 @@ fun CameraActiveScreen(
                             anchorYaw = snapYaw,
                             anchorPitch = snapPitch,
                             isIndonesian = isId,
-                            learnedStyleHint = learnedHint
+                            learnedStyleHint = learnedHint,
+                            orientationSnapDeg = snapOrient
                         )
                         res.fold(
                             onSuccess = { framing ->

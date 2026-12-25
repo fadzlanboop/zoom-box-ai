@@ -111,7 +111,8 @@ data class AiFramingResult(
     val suggestedEv: Float = 0f,
     val recommendedLookId: String = "normal",
     val recommendedLookName: String = "Standard",
-    val compositionScore: Int = 88
+    val compositionScore: Int = 88,
+    val orientationSnapDeg: Int = 0
 ) {
     val activeSubject: AiDetectedSubject
         get() = subjects.getOrElse(selectedSubjectIndex) { subjects.first() }
@@ -156,7 +157,8 @@ data class LevelState(
     val pitchDegrees: Float = 0f,
     val isLevel: Boolean = true,
     val hasSensor: Boolean = true,
-    val sensorSource: String = "Gyro"
+    val sensorSource: String = "Gyro",
+    val orientationSnapDeg: Int = 0
 )
 
 /**
