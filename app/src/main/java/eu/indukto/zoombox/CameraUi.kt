@@ -202,7 +202,9 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.navigationBarsPadding
 import eu.indukto.zoombox.ai.AiFlowStage
+import eu.indukto.zoombox.ai.AiFramingResult
 import eu.indukto.zoombox.ai.AiFramingUiState
+import eu.indukto.zoombox.ai.AiLearningMemory
 import eu.indukto.zoombox.ai.AiSoundFx
 import eu.indukto.zoombox.ai.AiInfoDialog
 import eu.indukto.zoombox.ai.AiViewfinderControls
@@ -2703,6 +2705,41 @@ fun CameraActiveScreen(
                 runCatching { ghostFallbackPickerLauncher.launch("image/*") }
             }
         }
+        val applyAiRecommendation: (AiFramingResult) -> Unit = { cur ->
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            if (aiFramingState.soundFxEnabled) {
+                aiScope.launch { AiSoundFx.playTing() }
+            }
+            if (aiFramingState.autoZoomEnabled && !isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
+                runCatching { viewModel.setZoom(cur.suggestedZoom.coerceIn(1f, 5f)) }
+            }
+            if (aiFramingState.autoZoomEnabled && kotlin.math.abs(cur.suggestedEv) >= 0.2f) {
+                runCatching { viewModel.setExposure(cur.suggestedEv.coerceIn(-2.0f, 2.0f)) }
+            }
+            val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+            val mm = (23f * cur.suggestedZoom + 0.5f).toInt().coerceAtLeast(23)
+            AiLearningMemory.recordPreference(aiContext, cur.rule, mm, cur.recommendedLookId)
+            val evSuffix = if (kotlin.math.abs(cur.suggestedEv) >= 0.2f) {
+                val sign = if (cur.suggestedEv > 0f) "+" else ""
+                " • ${sign}${String.format(java.util.Locale.US, "%.1f", cur.suggestedEv)} EV"
+            } else ""
+            val tipLine = cur.angleTip.trim().ifBlank { cur.activeAngle.tip.trim() }
+            val titleLine = "${cur.subject} • ${mm}mm$evSuffix"
+            val toastMsg = if (tipLine.isNotBlank()) "$titleLine\n$tipLine" else titleLine
+            aiFramingState = aiFramingState.copy(
+                stage = AiFlowStage.IDLE,
+                result = cur,
+                error = null,
+                showBoxOverlay = false,
+                successToast = toastMsg
+            )
+            aiScope.launch {
+                kotlinx.coroutines.delay(4800)
+                if (aiFramingState.successToast == toastMsg) {
+                    aiFramingState = aiFramingState.copy(successToast = null)
+                }
+            }
+        }
         val triggerAiAnalyze: () -> Unit = {
             if (!aiFramingState.isLoading) {
                 aiFramingState = aiFramingState.copy(
@@ -2726,36 +2763,37 @@ fun CameraActiveScreen(
                         )
                     } else {
                         val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+                        val learnedHint = AiLearningMemory.buildPromptStyleHint(aiContext)
                         val res = VisionAdvisorClient.analyzeFrame(
                             bitmap = snap,
                             currentZoom = currentZoomNow,
                             anchorYaw = snapYaw,
                             anchorPitch = snapPitch,
-                            isIndonesian = isId
+                            isIndonesian = isId,
+                            learnedStyleHint = learnedHint
                         )
-                        aiFramingState = res.fold(
+                        res.fold(
                             onSuccess = { framing ->
-                                val nextStage = if (framing.subjects.size > 1) {
-                                    AiFlowStage.SELECT_SUBJECT
-                                } else {
-                                    AiFlowStage.ALIGN_CAMERA
-                                }
-                                if (aiFramingState.soundFxEnabled) {
-                                    aiScope.launch { AiSoundFx.playTick() }
-                                }
                                 val freshFraming = framing.copy(
                                     anchorYaw = levelState.yawDegrees,
                                     anchorPitch = levelState.pitchDegrees
                                 )
-                                aiFramingState.copy(
-                                    stage = nextStage,
-                                    result = freshFraming,
-                                    error = null,
-                                    showBoxOverlay = true
-                                )
+                                if (freshFraming.subjects.size > 1) {
+                                    if (aiFramingState.soundFxEnabled) {
+                                        aiScope.launch { AiSoundFx.playTick() }
+                                    }
+                                    aiFramingState = aiFramingState.copy(
+                                        stage = AiFlowStage.SELECT_SUBJECT,
+                                        result = freshFraming,
+                                        error = null,
+                                        showBoxOverlay = true
+                                    )
+                                } else {
+                                    applyAiRecommendation(freshFraming)
+                                }
                             },
                             onFailure = {
-                                aiFramingState.copy(
+                                aiFramingState = aiFramingState.copy(
                                     stage = AiFlowStage.IDLE,
                                     error = it.message ?: "Gagal menganalisis adegan.",
                                     showInfoDialog = true
@@ -2973,56 +3011,17 @@ fun CameraActiveScreen(
             onSelectSubject = { subIdx ->
                 val cur = aiFramingState.result ?: return@AiViewfinderOverlay
                 val safeSub = subIdx.coerceIn(0, cur.subjects.lastIndex)
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                if (aiFramingState.soundFxEnabled) {
-                    aiScope.launch { AiSoundFx.playTick() }
-                }
-                aiFramingState = aiFramingState.copy(
-                    stage = AiFlowStage.ALIGN_CAMERA,
-                    result = cur.copy(
-                        selectedSubjectIndex = safeSub,
-                        selectedAngleIndex = 0,
-                        anchorYaw = levelState.yawDegrees,
-                        anchorPitch = levelState.pitchDegrees
-                    )
+                val updated = cur.copy(
+                    selectedSubjectIndex = safeSub,
+                    selectedAngleIndex = 0,
+                    anchorYaw = levelState.yawDegrees,
+                    anchorPitch = levelState.pitchDegrees
                 )
+                applyAiRecommendation(updated)
             },
             onAlignedLock = {
                 val cur = aiFramingState.result ?: return@AiViewfinderOverlay
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                if (aiFramingState.soundFxEnabled) {
-                    aiScope.launch { AiSoundFx.playTing() }
-                }
-                if (aiFramingState.autoZoomEnabled && !isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
-                    runCatching { viewModel.setZoom(cur.suggestedZoom.coerceIn(1f, 5f)) }
-                }
-                if (aiFramingState.autoZoomEnabled && kotlin.math.abs(cur.suggestedEv) >= 0.2f) {
-                    runCatching { viewModel.setExposure(cur.suggestedEv.coerceIn(-2.0f, 2.0f)) }
-                }
-                val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
-                val mm = kotlin.math.round(23f * cur.suggestedZoom).toInt().coerceAtLeast(23)
-                val evSuffix = if (kotlin.math.abs(cur.suggestedEv) >= 0.2f) {
-                    val sign = if (cur.suggestedEv > 0f) "+" else ""
-                    " • ${sign}${String.format(java.util.Locale.US, "%.1f", cur.suggestedEv)} EV"
-                } else ""
-                val toastMsg = if (isId) {
-                    "Mode AI berhasil • ${mm}mm$evSuffix"
-                } else {
-                    "AI mode ready • ${mm}mm$evSuffix"
-                }
-                // Auto-turn off AI overlay & rainbow border immediately after applying recommendation
-                // while keeping full details & angle options accessible via the Info (i) button!
-                aiFramingState = aiFramingState.copy(
-                    stage = AiFlowStage.IDLE,
-                    showBoxOverlay = false,
-                    successToast = toastMsg
-                )
-                aiScope.launch {
-                    kotlinx.coroutines.delay(2200)
-                    if (aiFramingState.successToast == toastMsg) {
-                        aiFramingState = aiFramingState.copy(successToast = null)
-                    }
-                }
+                applyAiRecommendation(cur)
             },
             onSelectAngle = { idx ->
                 val cur = aiFramingState.result ?: return@AiViewfinderOverlay
@@ -3092,9 +3091,15 @@ fun CameraActiveScreen(
 
         // AI explanation dialog when tapping the circular (i) button
         if (aiFramingState.showInfoDialog) {
+            var learningRefreshTick by remember { mutableStateOf(0) }
+            val isIdDialog = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+            val learnedSummaryText = remember(learningRefreshTick, aiFramingState.result) {
+                AiLearningMemory.getSummaryLabel(aiContext, isIdDialog)
+            }
             AiInfoDialog(
                 aiState = aiFramingState,
                 levelState = levelState,
+                learnedSummary = learnedSummaryText,
                 onToggleAutoZoom = { enabled ->
                     aiFramingState = aiFramingState.copy(autoZoomEnabled = enabled)
                 },
@@ -3115,6 +3120,20 @@ fun CameraActiveScreen(
                 onApplyExposure = { ev ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     runCatching { viewModel.setExposure(ev.coerceIn(-2.0f, 2.0f)) }
+                },
+                onUseReferenceAsGhost = { refBmp ->
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    ghostState = ghostState.copy(
+                        bitmap = refBmp,
+                        opacity = 0.38f,
+                        scale = 1.0f,
+                        offset = androidx.compose.ui.geometry.Offset.Zero,
+                        showControls = true
+                    )
+                },
+                onResetLearning = {
+                    AiLearningMemory.reset(aiContext)
+                    learningRefreshTick++
                 },
                 onReanalyze = triggerAiAnalyze,
                 onDismiss = {

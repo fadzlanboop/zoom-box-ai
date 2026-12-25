@@ -39,7 +39,12 @@ enum class CompositionRule(val labelId: String, val labelEn: String) {
     COMBINED_THIRDS_HORIZON("Gabungan Thirds + Horizon", "Combined Thirds + Horizon"),
     NATURAL_FRAME("Bingkai Alami (Sela)", "Natural Frame-in-Frame"),
     TRIANGLE_PYRAMID("Segitiga / Piramida", "Triangle / Pyramid"),
-    DIAGONAL_DYNAMIC("Diagonal Dinamis", "Dynamic Diagonal")
+    DIAGONAL_DYNAMIC("Diagonal Dinamis", "Dynamic Diagonal"),
+    NEGATIVE_SPACE("Negative Space (Minimalis)", "Minimalist Negative Space"),
+    SILHOUETTE_BACKLIGHT("Siluet & Backlight", "Backlit Silhouette"),
+    FLAT_LAY_OVERHEAD("Flat-Lay / Overhead 90°", "Overhead Flat-Lay 90°"),
+    LOW_ANGLE_HERO("Low-Angle Hero", "Low-Angle Hero Shot"),
+    CENTER_DOMINANT("Pusat Dominan & Refleksi", "Center Dominant & Reflection")
 }
 
 /**

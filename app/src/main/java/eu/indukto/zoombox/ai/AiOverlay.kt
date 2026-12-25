@@ -1,5 +1,7 @@
 package eu.indukto.zoombox.ai
 
+import android.graphics.Bitmap
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,6 +53,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -388,6 +393,36 @@ private fun DrawScope.drawProCompositionGuide(
             drawLine(subtleGrid, Offset(left, top), Offset(left + w, top + h), thinStroke)
             drawPowerPoint(px, py)
         }
+        CompositionRule.NEGATIVE_SPACE -> {
+            val splitX = left + w * 0.68f
+            drawLine(goldGuide, Offset(splitX, top), Offset(splitX, top + h), dashStroke, pathEffect = dashEffect)
+            drawPowerPoint(px, py)
+        }
+        CompositionRule.SILHOUETTE_BACKLIGHT -> {
+            val horizonY = top + h * 0.72f
+            drawLine(goldGuide, Offset(left, horizonY), Offset(left + w, horizonY), dashStroke, pathEffect = dashEffect)
+            drawPowerPoint(px, py)
+        }
+        CompositionRule.FLAT_LAY_OVERHEAD -> {
+            val cx = left + w * 0.5f
+            val cy = top + h * 0.5f
+            drawLine(goldGuide, Offset(cx, top), Offset(cx, top + h), dashStroke, pathEffect = dashEffect)
+            drawLine(goldGuide, Offset(left, cy), Offset(left + w, cy), dashStroke, pathEffect = dashEffect)
+            drawPowerPoint(cx, cy)
+        }
+        CompositionRule.LOW_ANGLE_HERO -> {
+            val horizonY = top + h * 0.75f
+            drawLine(goldGuide, Offset(left, horizonY), Offset(left + w, horizonY), dashStroke, pathEffect = dashEffect)
+            drawLine(subtleGrid, Offset(left + w * 0.5f, top), Offset(left + w * 0.5f, top + h), thinStroke)
+            drawPowerPoint(px, py)
+        }
+        CompositionRule.CENTER_DOMINANT -> {
+            val cx = left + w * 0.5f
+            val cy = top + h * 0.5f
+            drawLine(goldGuide, Offset(cx, top), Offset(cx, top + h), dashStroke, pathEffect = dashEffect)
+            drawLine(subtleGrid, Offset(left, cy), Offset(left + w, cy), thinStroke)
+            drawPowerPoint(cx, cy)
+        }
     }
 }
 
@@ -482,27 +517,45 @@ fun AiViewfinderOverlay(
                 .align(Alignment.TopCenter)
                 .padding(top = 56.dp, start = 16.dp, end = 16.dp)
         ) {
+            val parts = aiState.successToast.orEmpty().split("\n", limit = 2)
+            val headline = parts.firstOrNull().orEmpty()
+            val detail = parts.getOrNull(1).orEmpty()
             Row(
                 modifier = Modifier
-                    .adaptiveAiPill(active = true, cornerRadius = 20.dp)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    .adaptiveAiPill(active = true, cornerRadius = 16.dp)
+                    .padding(horizontal = 13.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
                     contentDescription = null,
                     tint = LevelGreen,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier
+                        .padding(top = 1.dp)
+                        .size(16.dp)
                 )
-                Text(
-                    text = aiState.successToast.orEmpty(),
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = headline,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (detail.isNotBlank()) {
+                        Text(
+                            text = detail,
+                            color = Color.White.copy(alpha = 0.88f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Normal,
+                            lineHeight = 14.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
 
@@ -652,16 +705,23 @@ fun AiViewfinderOverlay(
                         drawLine(col, Offset(size.width, size.height), Offset(size.width - c, size.height), st, StrokeCap.Round)
                         drawLine(col, Offset(size.width, size.height), Offset(size.width, size.height - c), st, StrokeCap.Round)
                     }
+                    val labelAlign = when (idx % 3) {
+                        0 -> Alignment.TopCenter
+                        1 -> Alignment.BottomCenter
+                        else -> Alignment.Center
+                    }
                     Text(
                         text = sub.name,
                         color = Color.White,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 4.dp)
+                            .align(labelAlign)
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xB3000000))
+                            .background(Color(0xCC000000))
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
@@ -959,11 +1019,14 @@ fun GhostControlsBar(
 fun AiInfoDialog(
     aiState: AiFramingUiState,
     levelState: LevelState,
+    learnedSummary: String = "",
     onToggleAutoZoom: (Boolean) -> Unit,
     onToggleSoundFx: (Boolean) -> Unit,
     onSelectAngle: (Int) -> Unit,
     onApplyLook: (String) -> Unit = {},
     onApplyExposure: (Float) -> Unit = {},
+    onUseReferenceAsGhost: (Bitmap) -> Unit = {},
+    onResetLearning: () -> Unit = {},
     onReanalyze: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1108,6 +1171,216 @@ fun AiInfoDialog(
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Adaptive On-Device Learning Summary
+                    if (learnedSummary.isNotBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isIndonesian) "Pembelajaran Gaya AI" else "Adaptive AI Style",
+                                    color = AccentYellow,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = learnedSummary,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "Reset",
+                                color = Color.White.copy(alpha = 0.7f),
+                                fontSize = 10.5.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White.copy(alpha = 0.1f))
+                                    .clickable(onClick = onResetLearning)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    // 5-Model AI Pro Coach (Gemini 3.1 Flash / Gemini 2.5 Pro / Blackbox / GPT / Grok failover)
+                    val coachScope = rememberCoroutineScope()
+                    var coachAdvice by remember(result.subject, result.rule) { mutableStateOf<AiCoachAdvice?>(null) }
+                    var coachLoading by remember(result.subject, result.rule) { mutableStateOf(false) }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (coachAdvice != null) {
+                                    "Saran Pro • ${coachAdvice!!.modelLabel}"
+                                } else {
+                                    if (isIndonesian) "Sutradara Pro (5-Model AI)" else "Pro Director (5-Model AI)"
+                                },
+                                color = AccentYellow,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (coachLoading) "..." else if (coachAdvice != null) {
+                                    if (isIndonesian) "Muat Ulang" else "Refresh"
+                                } else {
+                                    if (isIndonesian) "Minta Saran" else "Ask Pro"
+                                },
+                                color = Color(0xFF1A160B),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(AccentYellow)
+                                    .clickable(enabled = !coachLoading) {
+                                        coachLoading = true
+                                        coachScope.launch {
+                                            coachAdvice = AiEnsembleClient.fetchProCoaching(
+                                                result = result,
+                                                learnedSummary = learnedSummary,
+                                                isIndonesian = isIndonesian
+                                            )
+                                            coachLoading = false
+                                        }
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                        if (coachLoading) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = AccentYellow)
+                                Text(
+                                    text = if (isIndonesian) "Meracik tips sudut, cahaya & pantangan..." else "Generating pro angle & light tips...",
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    fontSize = 11.sp
+                                )
+                            }
+                        } else if (coachAdvice != null) {
+                            Text(
+                                text = coachAdvice!!.adviceText,
+                                color = Color.White.copy(alpha = 0.92f),
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
+
+                    // Live Internet Photography References (Rule of Thirds, Golden Hour, etc.) -> 1-tap Ghost Overlay!
+                    var refPreset by remember(result.subject, result.rule) { mutableStateOf<String?>(null) }
+                    var refPhotos by remember(result.subject, result.rule) { mutableStateOf<List<AiPhotoReference>>(emptyList()) }
+                    var refLoading by remember(result.subject, result.rule) { mutableStateOf(true) }
+                    LaunchedEffect(result.subject, result.rule, refPreset) {
+                        refLoading = true
+                        val q = AiReferenceClient.buildQueryForResult(result, refPreset)
+                        refPhotos = AiReferenceClient.fetchReferences(q, maxItems = 4)
+                        refLoading = false
+                    }
+
+                    Text(
+                        text = if (isIndonesian) "Referensi Foto Internet (Ketuk = Hologram)" else "Internet Photo Inspo (Tap = Ghost)",
+                        color = AccentYellow,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    val presets = listOf(
+                        null to (if (isIndonesian) "Objek Ini" else "This Shot"),
+                        "RULE_OF_THIRDS" to "Rule of Thirds",
+                        "GOLDEN_HOUR" to "Golden Hour",
+                        "GOLDEN_RATIO" to "Golden Ratio",
+                        "LEADING_LINES" to "Leading Lines",
+                        "NATURAL_FRAME" to (if (isIndonesian) "Bingkai Alami" else "Natural Frame"),
+                        "NEGATIVE_SPACE" to "Negative Space",
+                        "SILHOUETTE" to (if (isIndonesian) "Siluet" else "Silhouette"),
+                        "FLAT_LAY" to "Flat-Lay",
+                        "LOW_ANGLE" to "Low-Angle",
+                        "BLUE_HOUR" to "Blue Hour",
+                        "PORTRAIT" to (if (isIndonesian) "Potret" else "Portrait")
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        presets.forEach { (key, label) ->
+                            val active = refPreset == key
+                            Text(
+                                text = label,
+                                color = if (active) Color(0xFF1A160B) else Color.White,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (active) AccentYellow else Color.White.copy(alpha = 0.12f))
+                                    .clickable { refPreset = key }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                    if (refLoading) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentYellow)
+                            Text(
+                                text = if (isIndonesian) "Mengambil contoh komposisi pro dari internet..." else "Loading pro composition references...",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 11.sp
+                            )
+                        }
+                    } else if (refPhotos.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            refPhotos.forEach { ref ->
+                                Box(
+                                    modifier = Modifier
+                                        .width(86.dp)
+                                        .height(108.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(1.dp, AccentYellow.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            onUseReferenceAsGhost(ref.bitmap)
+                                            onDismiss()
+                                        }
+                                ) {
+                                    Image(
+                                        bitmap = ref.bitmap.asImageBitmap(),
+                                        contentDescription = ref.query,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 }
                             }

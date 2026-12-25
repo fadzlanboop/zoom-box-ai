@@ -49,17 +49,33 @@ object VisionAdvisorClient {
         val brighterSideLeft: Boolean,
         val noteId: String,
         val noteEn: String,
-        val suggestedEv: Float = 0f
+        val suggestedEv: Float = 0f,
+        val isGoldenHour: Boolean = false,
+        val isBlueHour: Boolean = false
     )
 
-    private fun buildFramingPrompt(currentZoom: Float, isIndonesian: Boolean): String {
+    private fun buildFramingPrompt(
+        currentZoom: Float,
+        isIndonesian: Boolean,
+        lighting: SceneLightingProfile? = null,
+        learnedStyleHint: String = ""
+    ): String {
         val lang = if (isIndonesian) "Bahasa Indonesia" else "English"
         val zStr = String.format(Locale.US, "%.1f", currentZoom)
-        return "Pro photographer camera director (zoom ${zStr}x, base 23mm). " +
-            "Identify 1-3 real visible subjects (exact object name, e.g. Motor/Kucing/Orang/Kopi/Gedung), lighting, and best dynamic focal length (1.0x=23mm wide, 1.2-1.4x=28-32mm scenic, 1.5-1.7x=35-39mm thirds, 2.2x=50mm hero/natural frame, 2.8x=65mm tele). " +
-            "Reply ONLY minified JSON (no markdown) with user text in $lang: " +
-            """{"lightingNote":"short tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[top,left,bottom,right],"angleTip":"short tip","zoomReason":"short mm reason","angles":[{"label":"Thirds 35mm","zoom":1.5,"rule":"RULE_OF_THIRDS","targetX":0.33,"targetY":0.38,"box":[top,left,bottom,right],"composition":"Rule of Thirds","tip":"short tip"},{"label":"Hero 50mm","zoom":2.2,"rule":"GOLDEN_RATIO","targetX":0.5,"targetY":0.42,"box":[top,left,bottom,right],"composition":"Golden Ratio","tip":"short tip"}]}]} """ +
-            "Normalize box & target coords to 0.0..1.0. Zoom 1.0..3.5."
+        val lightTags = buildList {
+            if (lighting?.isGoldenHour == true) add("GOLDEN_HOUR_WARM")
+            if (lighting?.isBlueHour == true) add("BLUE_HOUR_COOL")
+            if (lighting?.isBacklit == true) add("BACKLIT_SKY")
+            if (lighting?.isLowLight == true) add("LOW_LIGHT")
+            if (lighting?.hasNaturalFrameGap == true) add("NATURAL_FRAME_GAP")
+        }.joinToString(",").ifBlank { "BALANCED" }
+        val taste = if (learnedStyleHint.isNotBlank()) " $learnedStyleHint" else ""
+        return "Master editorial photographer AI director (zoom ${zStr}x, base 23mm, light=$lightTags).$taste " +
+            "Users often shoot chaotic/messy/half-cropped frames. Identify 1-3 exact visible subjects (never generic 'Objek'), spot clutter/wires/cut-off edges, and give 1 concrete physical move (geser kiri/kanan, mundur/maju, rendahkan/naikkan HP) to rescue the shot using pro rules (Rule of Thirds, Golden Ratio, Golden Hour 2/3 sky, Natural Frame, Leading Lines, Eye-Line, Triangle, Diagonal, Negative Space, Silhouette Backlight, Flat-Lay 90°, Low-Angle Hero, Center Dominant). " +
+            "Choose the BEST dynamic focal length for THIS photo (DO NOT default to 1.5x! 1.0=23mm wide/sky/room, 1.2-1.3=28-30mm scenic, 1.5-1.7=35-39mm thirds, 2.0-2.4=46-55mm frame/hero/clean-clutter, 2.7-3.2=62-74mm detail). " +
+            "Reply ONLY minified JSON (no markdown) in $lang: " +
+            """{"lightingNote":"1 short exposure/golden-hour tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[top,left,bottom,right],"angleTip":"1 concrete camera move to improve shot","zoomReason":"why this mm fits","angles":[{"label":"<Style> <mm>mm","zoom":2.2,"rule":"NATURAL_FRAME|RULE_OF_THIRDS|SYMMETRY_LEADING|GOLDEN_RATIO|PORTRAIT_EYE_LINE|HORIZON_LOW_SKY|TRIANGLE_PYRAMID|DIAGONAL_DYNAMIC|NEGATIVE_SPACE|SILHOUETTE_BACKLIGHT|FLAT_LAY_OVERHEAD|LOW_ANGLE_HERO|CENTER_DOMINANT","targetX":0.5,"targetY":0.45,"box":[top,left,bottom,right],"composition":"<Rule Name>","tip":"short move tip"},{"label":"<Alt> <mm>mm","zoom":1.0,"rule":"...","targetX":0.5,"targetY":0.5,"box":[top,left,bottom,right],"composition":"<Rule Name>","tip":"short tip"}]}]} """ +
+            "Coords 0.0..1.0. Zoom 1.0..3.5. Primary angle[0].zoom must fit THIS exact scene."
     }
 
     suspend fun analyzeFrame(
@@ -67,7 +83,8 @@ object VisionAdvisorClient {
         currentZoom: Float,
         anchorYaw: Float = 0f,
         anchorPitch: Float = 0f,
-        isIndonesian: Boolean = true
+        isIndonesian: Boolean = true,
+        learnedStyleHint: String = ""
     ): Result<AiFramingResult> = withContext(Dispatchers.IO) {
         runCatching {
             val lighting = analyzeLightingAndGaps(bitmap)
@@ -81,7 +98,7 @@ object VisionAdvisorClient {
                 val now = System.currentTimeMillis()
                 if (now >= primaryQuotaBlockedUntilMs) {
                     val primaryAi = runCatching {
-                        val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian), "UTF-8")
+                        val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian, lighting, learnedStyleHint), "UTF-8")
                         val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
                         val url = "$XRINA_BASE/ai/chatgpt?text=$encodedPrompt&image=$encodedImage"
                         val body = httpGetString(url)
@@ -132,6 +149,29 @@ object VisionAdvisorClient {
                         dataObj?.optString("prompt").orEmpty()
                     ).filter { it.isNotBlank() }.joinToString(" ").trim()
                     if (desc.isBlank()) error("empty vision description")
+
+                    // Upgrade description with 5-Model AI Text Ensemble (Gemini 3.1 Flash -> Gemini 2.5 Pro -> Blackbox -> GPT -> Grok)
+                    val ensembleJson = AiEnsembleClient.directJsonFromDescription(
+                        sceneDescription = desc,
+                        currentZoom = currentZoom,
+                        isIndonesian = isIndonesian,
+                        learnedStyleHint = learnedStyleHint
+                    )
+                    if (!ensembleJson.isNullOrBlank()) {
+                        val parsedEnsemble = runCatching {
+                            parseFramingJson(
+                                raw = ensembleJson,
+                                previousZoom = currentZoom,
+                                anchorYaw = anchorYaw,
+                                anchorPitch = anchorPitch,
+                                isIndonesian = isIndonesian,
+                                lighting = lighting,
+                                bitmap = bitmap,
+                                sourceMode = "AI"
+                            )
+                        }.getOrNull()
+                        if (parsedEnsemble != null) return@runCatching parsedEnsemble
+                    }
 
                     val sceneCategory = classifySceneFromDescription(desc)
                     val hasNaturalFrameCue = lighting.hasNaturalFrameGap ||
@@ -208,14 +248,17 @@ object VisionAdvisorClient {
         var sumRight = 0.0; var cntRight = 0
         var sumSideEdges = 0.0; var cntSideEdges = 0
         var sumUpperCenterGap = 0.0; var cntUpperCenterGap = 0
+        var sumRed = 0.0; var sumBlue = 0.0
 
         for (y in 0 until h step stepY) {
             val yf = y.toFloat() / h
             for (x in 0 until w step stepX) {
                 val xf = x.toFloat() / w
                 val px = bitmap.getPixel(x, y)
-                val luma = 0.299 * Color.red(px) + 0.587 * Color.green(px) + 0.114 * Color.blue(px)
-                sumAll += luma; cntAll++
+                val rPx = Color.red(px)
+                val bPx = Color.blue(px)
+                val luma = 0.299 * rPx + 0.587 * Color.green(px) + 0.114 * bPx
+                sumAll += luma; sumRed += rPx; sumBlue += bPx; cntAll++
                 if (yf < 0.30f) { sumTop += luma; cntTop++ }
                 if (xf in 0.30f..0.70f && yf in 0.30f..0.70f) { sumCenter += luma; cntCenter++ }
                 if (xf < 0.45f) { sumLeft += luma; cntLeft++ } else { sumRight += luma; cntRight++ }
@@ -237,6 +280,10 @@ object VisionAdvisorClient {
         val sideEdgeLuma = (sumSideEdges / cntSideEdges.coerceAtLeast(1)).toFloat()
         val upperGapLuma = (sumUpperCenterGap / cntUpperCenterGap.coerceAtLeast(1)).toFloat()
 
+        val meanRed = (sumRed / cntAll.coerceAtLeast(1)).toFloat()
+        val meanBlue = (sumBlue / cntAll.coerceAtLeast(1)).toFloat()
+        val isGoldenHour = (meanRed - meanBlue) > 24f && meanLuma in 70f..215f
+        val isBlueHour = (meanBlue - meanRed) > 18f && meanLuma < 150f
         val isBacklit = (topLuma - centerLuma) > 58f && topLuma > 165f
         val isLowLight = meanLuma < 68f
         val hasNaturalFrameGap = (upperGapLuma - sideEdgeLuma) > 36f && upperGapLuma > 115f
@@ -277,7 +324,9 @@ object VisionAdvisorClient {
             brighterSideLeft = brighterSideLeft,
             noteId = noteId,
             noteEn = noteEn,
-            suggestedEv = suggestedEv
+            suggestedEv = suggestedEv,
+            isGoldenHour = isGoldenHour,
+            isBlueHour = isBlueHour
         )
     }
 
@@ -1197,6 +1246,11 @@ object VisionAdvisorClient {
             "SYMMETR" in key || "LEADING" in key || "SIMETRI" in key -> CompositionRule.SYMMETRY_LEADING
             "TRIANGLE" in key || "PYRAMID" in key || "SEGITIGA" in key -> CompositionRule.TRIANGLE_PYRAMID
             "DIAGONAL" in key -> CompositionRule.DIAGONAL_DYNAMIC
+            "NEGATIVE" in key || "MINIMAL" in key -> CompositionRule.NEGATIVE_SPACE
+            "SILHOUET" in key || "SILUET" in key || "BACKLIGHT" in key -> CompositionRule.SILHOUETTE_BACKLIGHT
+            "FLAT" in key || "OVERHEAD" in key || "90" in key -> CompositionRule.FLAT_LAY_OVERHEAD
+            "LOW_ANGLE" in key || "LOW ANGLE" in key || "HERO" in key -> CompositionRule.LOW_ANGLE_HERO
+            "CENTER" in key || "PUSAT" in key || "REFLECT" in key || "REFLEKSI" in key -> CompositionRule.CENTER_DOMINANT
             "COMBINED" in key || "GABUNGAN" in key -> CompositionRule.COMBINED_THIRDS_HORIZON
             else -> CompositionRule.RULE_OF_THIRDS
         }
@@ -1270,7 +1324,7 @@ object VisionAdvisorClient {
     }
 
     private fun defaultZoomReason(prev: Float, target: Float, isIndonesian: Boolean): String {
-        val mm = kotlin.math.round(23f * target).toInt().coerceAtLeast(23)
+        val mm = (23f * target + 0.5f).toInt().coerceAtLeast(23)
         return if (isIndonesian) {
             when {
                 target > prev + 0.15f -> "Fokal disesuaikan ke ${mm}mm (${String.format(Locale.US, "%.1f", target)}×) untuk membingkai subjek lebih fokus."
