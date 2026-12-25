@@ -14,6 +14,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 
+/**
+ * Policy for front-camera full-screen white flash:
+ * - Rear camera: never uses screen flash
+ * - flashMode == 1 (On): always fires on front camera
+ * - flashMode == 2 (Off): never fires
+ * - flashMode == 0 (Auto): fires when ambient light < 25 lux (or unknown in dark room)
+ */
 object ScreenFlashPolicy {
     private const val AUTO_LUX_THRESHOLD = 25f
 

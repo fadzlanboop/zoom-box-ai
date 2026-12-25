@@ -25,41 +25,41 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Multi-tier resilient Vision AI Interactive Subject & Angle Hunter:
- * - Upload chain: uguu.se -> tmpfiles.org -> litterbox.catbox.moe (plus lower-res retry)
- * - Framing chain:
- *   1. Primary: Xrina `/ai/notrack-ai` (multi-subject + multi-angle JSON)
- *   2. Backup 1: Xrina `/ai-image/imagetoprompt` + on-device salience box (`Backup AI`)
- *   3. Backup 2: Pure on-device edge/contrast salience analyzer (`Offline`) — works with 0 internet
- * - Ghost cutout chain:
- *   1. Primary: Xrina `/tools/removebg`
- *   2. Backup: On-device soft radial silhouette mask so Ghost Hologram stays usable offline
+ * Fast, multi-tier resilient Vision AI Subject & Angle Hunter (v1.9.1):
+ * - Direct image/jpeg upload chain: freeimage.host (iili.io, verified image/jpeg) -> uguu.se
+ *   (removed tmpfiles.org because it serves HTML download pages instead of raw JPEG!)
+ * - Framing chain (total ~3–5s):
+ *   1. Primary: Xrina `/ai/notrack-ai` (fails fast in <1s if vision_quota is hit)
+ *   2. Backup 1: Xrina `/ai-image/imagetoprompt` (2.8s, reads data.prompts.midjourney) + on-device salience box
+ *   3. Backup 2: Pure on-device edge/contrast salience analyzer (<0.1s, works offline)
+ * - Auto-scaling `parseBox` supporting 0..1, 0..100, and 0..1000 coordinates + top safe-zone clamp
  */
 object VisionAdvisorClient {
 
     private const val XRINA_BASE = "https://apiii-xrina.my.id"
-    private const val MAX_DIM_PX = 512
-    private const val JPEG_QUALITY = 82
-    private const val CONNECT_TIMEOUT_MS = 10_000
-    private const val READ_TIMEOUT_MS = 24_000
+    private const val FREEIMAGE_PUBLIC_KEY = "6d207e02198a847aa98d0a2a901485a5"
+    private const val MAX_DIM_PX = 384
+    private const val JPEG_QUALITY = 74
+    private const val CONNECT_TIMEOUT_MS = 5_000
+    private const val READ_TIMEOUT_MS = 12_000
 
     private fun buildFramingPrompt(currentZoom: Float, isIndonesian: Boolean): String {
         val zoomStr = String.format(Locale.US, "%.1f", currentZoom)
         val langName = if (isIndonesian) "Indonesian" else "English"
-        return "You are an interactive AI camera director analyzing a full 1.0x wide sensor preview (current user zoom: ${zoomStr}x). " +
-            "Identify 1 to 3 distinct main subjects the user might want to photograph. " +
-            "For EACH subject, provide its bounding box AND 2 curated framing angles (index 0 = #1 strongest pick, which may zoom in 1.5x-3.5x for a hidden micro-angle OR pull back to 1.0x wide if ${zoomStr}x is too tight; index 1 = contrasting Wide/Detail option). " +
+        return "You are an interactive AI camera director analyzing a live camera photo (current zoom: ${zoomStr}x). " +
+            "Identify 1 to 2 distinct physical subjects in this photo (e.g. pintu, kursi, kipas, kucing, orang, gelas). " +
+            "For EACH subject, provide its bounding box AND 2 framing angles (index 0 = #1 strongest pick, zoom 1.5x-3.0x for detail OR 1.0x wide if ${zoomStr}x is too tight; index 1 = contrasting Wide/Detail option). " +
             "Write all names, reasons, and tips in concise $langName. Return ONLY valid JSON (no markdown): " +
             "{\"subjects\":[{" +
-            "\"name\":\"short subject name (1-2 words)\"," +
+            "\"name\":\"nama objek nyata (1-2 kata)\"," +
             "\"box\":[ymin,xmin,ymax,xmax]," +
-            "\"zoom_reason\":\"1 short sentence explaining zoom in or pull back to 1.0x\"," +
-            "\"angle_tip\":\"1 short sentence on camera tilt/pan direction\"," +
+            "\"zoom_reason\":\"1 kalimat singkat alasan zoom\"," +
+            "\"angle_tip\":\"1 kalimat singkat arah geser kamera\"," +
             "\"angles\":[" +
-            "{\"label\":\"Detail\",\"box\":[ymin,xmin,ymax,xmax],\"zoom\":2.0,\"composition\":\"Rule of Thirds\",\"tip\":\"1 short framing tip\"}," +
-            "{\"label\":\"Wide\",\"box\":[ymin,xmin,ymax,xmax],\"zoom\":1.0,\"composition\":\"Full Frame\",\"tip\":\"1 short wide tip\"}" +
+            "{\"label\":\"Detail\",\"box\":[ymin,xmin,ymax,xmax],\"zoom\":2.0,\"composition\":\"Rule of Thirds\",\"tip\":\"1 kalimat singkat\"}," +
+            "{\"label\":\"Wide\",\"box\":[ymin,xmin,ymax,xmax],\"zoom\":1.0,\"composition\":\"Full Frame\",\"tip\":\"1 kalimat singkat\"}" +
             "]}]}. " +
-            "All box coordinates must be integers 0 to 1000."
+            "All box coordinates MUST be integers from 0 to 1000."
     }
 
     suspend fun analyzeFrame(
@@ -71,15 +71,10 @@ object VisionAdvisorClient {
     ): Result<AiFramingResult> = withContext(Dispatchers.IO) {
         runCatching {
             val jpegBytes = compressForUpload(bitmap)
-            var publicUrl = uploadTemporaryImage(jpegBytes)
-            // Retry upload once with smaller payload if network is slow/restricted
-            if (publicUrl == null) {
-                val tinyJpeg = compressForUpload(bitmap, maxDim = 360, quality = 70)
-                publicUrl = uploadTemporaryImage(tinyJpeg)
-            }
+            val publicUrl = uploadTemporaryImage(jpegBytes)
 
             if (publicUrl != null) {
-                // Tier 1: Primary Vision AI (/ai/notrack-ai)
+                // Tier 1: Primary Vision AI (/ai/notrack-ai) — fails fast (~0.8s) if quota hit
                 val primary = runCatching {
                     val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian), "UTF-8")
                     val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
@@ -94,15 +89,18 @@ object VisionAdvisorClient {
                 }.getOrNull()
                 if (primary != null) return@runCatching primary
 
-                // Tier 2: Backup Vision AI (/ai-image/imagetoprompt) + on-device salience framing
+                // Tier 2: Fast Backup Vision AI (/ai-image/imagetoprompt, ~2.8s) + on-device salience box
                 val backupAi = runCatching {
                     val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
                     val body = httpGetString("$XRINA_BASE/ai-image/imagetoprompt?url=$encodedImage")
                     val root = JSONObject(body)
                     if (!root.optBoolean("status", false)) error("imagetoprompt failed")
-                    val desc = root.optJSONObject("data")?.optString("prompt")
-                        ?: root.optString("result")
-                        ?: ""
+                    val dataObj = root.optJSONObject("data")
+                    val promptsObj = dataObj?.optJSONObject("prompts")
+                    val desc = promptsObj?.optString("midjourney").orEmpty()
+                        .ifBlank { promptsObj?.optString("flux").orEmpty() }
+                        .ifBlank { promptsObj?.optString("stable_diffusion").orEmpty() }
+                        .ifBlank { dataObj?.optString("prompt").orEmpty() }
                     val subjectLabel = extractShortSubjectFromDescription(desc, isIndonesian)
                     buildOnDeviceFramingResult(
                         bitmap = bitmap,
@@ -117,7 +115,7 @@ object VisionAdvisorClient {
                 if (backupAi != null) return@runCatching backupAi
             }
 
-            // Tier 3: Zero-internet On-Device Offline Salience Framing Analyzer
+            // Tier 3: Instant (<0.1s) On-Device Offline Salience Framing Analyzer
             buildOnDeviceFramingResult(
                 bitmap = bitmap,
                 subjectName = if (isIndonesian) "Subjek Utama" else "Main Subject",
@@ -133,21 +131,19 @@ object VisionAdvisorClient {
     suspend fun removeBackgroundForGhost(bitmap: Bitmap): Result<Bitmap> = withContext(Dispatchers.IO) {
         runCatching {
             val onlineCutout = runCatching {
-                val jpegBytes = compressForUpload(bitmap, maxDim = 720, quality = 85)
+                val jpegBytes = compressForUpload(bitmap, maxDim = 640, quality = 82)
                 val publicUrl = uploadTemporaryImage(jpegBytes) ?: return@runCatching null
                 val encodedUrl = URLEncoder.encode(publicUrl, "UTF-8")
                 val bytes = httpGetBytes("$XRINA_BASE/tools/removebg?url=$encodedUrl")
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             }.getOrNull()
 
-            // Backup: local soft radial silhouette mask so Ghost Hologram still works offline
             onlineCutout ?: createLocalSilhouetteFallback(bitmap)
         }
     }
 
     /**
-     * Pure-Kotlin on-device salience & edge-contrast analyzer (zero network, zero ML dependency).
-     * Computes gradient energy on a 16x16 grid to locate the highest-detail focal region.
+     * Pure-Kotlin on-device salience & edge-contrast analyzer (<50ms, zero network).
      */
     internal fun buildOnDeviceFramingResult(
         bitmap: Bitmap,
@@ -172,15 +168,14 @@ object VisionAdvisorClient {
         var weightedX = 0f
         var weightedY = 0f
         var totalWeight = 0f
-        for (y in 1 until grid - 1) {
+        for (y in 2 until grid - 1) {
             for (x in 1 until grid - 1) {
                 val gx = abs(lum[y][x + 1] - lum[y][x - 1])
                 val gy = abs(lum[y + 1][x] - lum[y - 1][x])
                 val edge = gx + gy
-                // Gentle center bias so distant corners don't dominate
                 val cx = (x + 0.5f) / grid
                 val cy = (y + 0.5f) / grid
-                val centerBias = 1.15f - (abs(cx - 0.5f) + abs(cy - 0.5f)) * 0.45f
+                val centerBias = 1.15f - (abs(cx - 0.5f) + abs(cy - 0.52f)) * 0.45f
                 val w = (edge * centerBias).coerceAtLeast(1f)
                 weightedX += cx * w
                 weightedY += cy * w
@@ -188,26 +183,26 @@ object VisionAdvisorClient {
             }
         }
 
-        val focalX = if (totalWeight > 0f) (weightedX / totalWeight).coerceIn(0.22f, 0.78f) else 0.5f
-        val focalY = if (totalWeight > 0f) (weightedY / totalWeight).coerceIn(0.22f, 0.78f) else 0.48f
+        val focalX = if (totalWeight > 0f) (weightedX / totalWeight).coerceIn(0.28f, 0.72f) else 0.5f
+        val focalY = if (totalWeight > 0f) (weightedY / totalWeight).coerceIn(0.36f, 0.68f) else 0.52f
 
-        val halfW = 0.26f
-        val halfH = 0.26f
+        val halfW = 0.24f
+        val halfH = 0.22f
         val detailBox = AiNormalizedBox(
-            top = (focalY - halfH).coerceIn(0.06f, 0.48f),
-            left = (focalX - halfW).coerceIn(0.06f, 0.48f),
-            bottom = (focalY + halfH).coerceIn(0.52f, 0.94f),
-            right = (focalX + halfW).coerceIn(0.52f, 0.94f)
+            top = (focalY - halfH).coerceIn(0.22f, 0.50f),
+            left = (focalX - halfW).coerceIn(0.08f, 0.52f),
+            bottom = (focalY + halfH).coerceIn(0.50f, 0.86f),
+            right = (focalX + halfW).coerceIn(0.48f, 0.92f)
         ).clamped()
 
-        val wideBox = AiNormalizedBox(0.08f, 0.08f, 0.92f, 0.92f)
+        val wideBox = AiNormalizedBox(0.18f, 0.08f, 0.86f, 0.92f)
         val smartDetailZoom = if (currentZoom >= 1.8f) 1.0f else 1.8f
         val altZoom = if (smartDetailZoom <= 1.1f) 2.0f else 1.0f
 
         val detailTip = if (isIndonesian) {
-            "Posisikan area fokus utama di dalam kotak kuning (Rule of Thirds)."
+            "Posisikan subjek utama di dalam kotak kuning (Rule of Thirds)."
         } else {
-            "Place the main focal area inside the yellow frame (Rule of Thirds)."
+            "Place the main subject inside the yellow frame (Rule of Thirds)."
         }
         val wideTip = if (isIndonesian) {
             "Sudut 1.0× lega agar lingkungan sekitar subjek ikut terekam utuh."
@@ -259,18 +254,23 @@ object VisionAdvisorClient {
     private fun extractShortSubjectFromDescription(desc: String, isIndonesian: Boolean): String {
         val cleaned = desc.trim()
         if (cleaned.isBlank()) return if (isIndonesian) "Subjek Utama" else "Main Subject"
-        val words = cleaned.replace(Regex("[^a-zA-Z0-9\\s]"), " ")
+        // Look for "of a <noun phrase>" pattern common in imagetoprompt outputs
+        val ofMatch = Regex("\\bof (?:a |an |the )?([a-zA-Z0-9\\s-]{3,28})", RegexOption.IGNORE_CASE).find(cleaned)
+        val candidate = ofMatch?.groupValues?.getOrNull(1) ?: cleaned
+        val stopWords = setOf(
+            "the", "and", "with", "from", "photo", "photograph", "image", "close", "shot",
+            "view", "medium", "indoor", "outdoor", "candid", "eye", "level", "wide", "angle", "natural"
+        )
+        val words = candidate.replace(Regex("[^a-zA-Z0-9\\s]"), " ")
             .split(Regex("\\s+"))
-            .filter { it.length > 2 && it.lowercase(Locale.US) !in setOf("the", "and", "with", "from", "photo", "image", "close", "shot", "view") }
-        return words.take(2).joinToString(" ").ifBlank {
+            .filter { it.length > 2 && it.lowercase(Locale.US) !in stopWords }
+        return words.take(2).joinToString(" ") { w ->
+            w.replaceFirstChar { it.uppercaseChar() }
+        }.ifBlank {
             if (isIndonesian) "Subjek Utama" else "Main Subject"
         }
     }
 
-    /**
-     * Offline fallback for Ghost Hologram cutout: applies a smooth radial transparency
-     * vignette so the center subject floats over the live viewfinder even without internet.
-     */
     private fun createLocalSilhouetteFallback(source: Bitmap): Bitmap {
         val maxDim = 720
         val largest = max(source.width, source.height)
@@ -399,7 +399,7 @@ object VisionAdvisorClient {
             val z = fallbackZoom.coerceIn(1.0f, 5.0f)
             list.add(AiAngleOption(if (z <= 1.05f) "Wide" else "Detail", fallbackBox, z, "Rule of Thirds", defaultTip))
             if (z > 1.25f) {
-                list.add(AiAngleOption("Wide", AiNormalizedBox(0.05f, 0.05f, 0.95f, 0.95f), 1.0f, "Full Frame", defaultWideTip))
+                list.add(AiAngleOption("Wide", AiNormalizedBox(0.18f, 0.08f, 0.86f, 0.92f), 1.0f, "Full Frame", defaultWideTip))
             }
         }
         return list
@@ -419,20 +419,32 @@ object VisionAdvisorClient {
         }
     }
 
+    /**
+     * Auto-scaling box parser: cleanly handles 0..1, 0..100 (percent), and 0..1000 coordinates,
+     * and keeps boxes below the top-left HUD safe zone so they never overlap AI Auto / banner.
+     */
     private fun parseBox(
         boxArr: JSONArray?,
-        fallback: AiNormalizedBox = AiNormalizedBox(0.18f, 0.18f, 0.82f, 0.82f)
+        fallback: AiNormalizedBox = AiNormalizedBox(0.26f, 0.20f, 0.78f, 0.80f)
     ): AiNormalizedBox {
-        return if (boxArr != null && boxArr.length() == 4) {
-            AiNormalizedBox(
-                top = (boxArr.optDouble(0, fallback.top * 1000.0) / 1000.0).toFloat(),
-                left = (boxArr.optDouble(1, fallback.left * 1000.0) / 1000.0).toFloat(),
-                bottom = (boxArr.optDouble(2, fallback.bottom * 1000.0) / 1000.0).toFloat(),
-                right = (boxArr.optDouble(3, fallback.right * 1000.0) / 1000.0).toFloat()
-            ).clamped()
-        } else {
-            fallback
+        if (boxArr == null || boxArr.length() != 4) return fallback
+        val v0 = boxArr.optDouble(0, Double.NaN)
+        val v1 = boxArr.optDouble(1, Double.NaN)
+        val v2 = boxArr.optDouble(2, Double.NaN)
+        val v3 = boxArr.optDouble(3, Double.NaN)
+        if (v0.isNaN() || v1.isNaN() || v2.isNaN() || v3.isNaN()) return fallback
+
+        val maxVal = maxOf(v0, v1, v2, v3)
+        val scale = when {
+            maxVal <= 1.05 -> 1.0
+            maxVal <= 100.5 -> 100.0
+            else -> 1000.0
         }
+        val rawTop = (v0 / scale).toFloat().coerceIn(0.22f, 0.72f)
+        val rawLeft = (v1 / scale).toFloat().coerceIn(0.06f, 0.72f)
+        val rawBottom = (v2 / scale).toFloat().coerceIn(rawTop + 0.18f, 0.88f)
+        val rawRight = (v3 / scale).toFloat().coerceIn(rawLeft + 0.18f, 0.94f)
+        return AiNormalizedBox(rawTop, rawLeft, rawBottom, rawRight).clamped()
     }
 
     private fun compressForUpload(
@@ -458,39 +470,36 @@ object VisionAdvisorClient {
         return out.toByteArray()
     }
 
-    /** 3-tier resilient temporary image uploader: uguu.se -> tmpfiles.org -> litterbox.catbox.moe */
+    /** Direct image/jpeg uploaders only (never HTML download pages like tmpfiles.org). */
     private fun uploadTemporaryImage(jpegBytes: ByteArray): String? {
-        return tryUploadUguu(jpegBytes)
-            ?: tryUploadTmpFiles(jpegBytes)
-            ?: tryUploadLitterbox(jpegBytes)
+        return tryUploadFreeImage(jpegBytes)
+            ?: tryUploadQuAx(jpegBytes)
+            ?: tryUploadUguu(jpegBytes)
     }
+
+    private fun tryUploadQuAx(bytes: ByteArray): String? = runCatching {
+        val resp = httpPostMultipart("https://qu.ax/upload.php", "files[]", "frame.jpg", "image/jpeg", bytes)
+        val url = JSONObject(resp).optJSONArray("files")?.optJSONObject(0)?.optString("url")
+        url?.takeIf { it.startsWith("https://") && (it.endsWith(".jpg", true) || it.endsWith(".jpeg", true) || it.endsWith(".png", true)) }
+    }.getOrNull()
+
+    private fun tryUploadFreeImage(bytes: ByteArray): String? = runCatching {
+        val resp = httpPostMultipart(
+            urlStr = "https://freeimage.host/api/1/upload",
+            fieldName = "source",
+            filename = "frame.jpg",
+            mimeType = "image/jpeg",
+            fileBytes = bytes,
+            extraFields = mapOf("key" to FREEIMAGE_PUBLIC_KEY, "format" to "json")
+        )
+        val url = JSONObject(resp).optJSONObject("image")?.optString("url")
+        url?.takeIf { it.startsWith("https://") }
+    }.getOrNull()
 
     private fun tryUploadUguu(bytes: ByteArray): String? = runCatching {
         val resp = httpPostMultipart("https://uguu.se/upload", "files[]", "frame.jpg", "image/jpeg", bytes)
         val url = JSONObject(resp).optJSONArray("files")?.optJSONObject(0)?.optString("url")
         url?.takeIf { it.startsWith("http") }
-    }.getOrNull()
-
-    private fun tryUploadTmpFiles(bytes: ByteArray): String? = runCatching {
-        val resp = httpPostMultipart("https://tmpfiles.org/api/v1/upload", "file", "frame.jpg", "image/jpeg", bytes)
-        val rawUrl = JSONObject(resp).optJSONObject("data")?.optString("url") ?: return@runCatching null
-        if (rawUrl.startsWith("https://tmpfiles.org/") && !rawUrl.contains("/dl/")) {
-            rawUrl.replace("https://tmpfiles.org/", "https://tmpfiles.org/dl/")
-        } else {
-            rawUrl
-        }
-    }.getOrNull()
-
-    private fun tryUploadLitterbox(bytes: ByteArray): String? = runCatching {
-        val resp = httpPostMultipart(
-            urlStr = "https://litterbox.catbox.moe/resources/internals/api.php",
-            fieldName = "fileToUpload",
-            filename = "frame.jpg",
-            mimeType = "image/jpeg",
-            fileBytes = bytes,
-            extraFields = mapOf("reqtype" to "fileupload", "time" to "1h")
-        ).trim()
-        resp.takeIf { it.startsWith("https://") }
     }.getOrNull()
 
     private fun httpGetString(urlStr: String): String = httpGetBytes(urlStr).toString(Charsets.UTF_8)
@@ -500,7 +509,7 @@ object VisionAdvisorClient {
             requestMethod = "GET"
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
-            setRequestProperty("User-Agent", "ZoomBoxCamera-AI/1.9")
+            setRequestProperty("User-Agent", "ZoomBoxCamera-AI/1.9.1")
         }
         return try {
             val code = conn.responseCode
@@ -528,7 +537,7 @@ object VisionAdvisorClient {
             doOutput = true
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
-            setRequestProperty("User-Agent", "ZoomBoxCamera-AI/1.9")
+            setRequestProperty("User-Agent", "ZoomBoxCamera-AI/1.9.1")
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         }
         return try {

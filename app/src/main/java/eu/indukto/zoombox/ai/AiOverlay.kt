@@ -546,30 +546,41 @@ fun AiViewfinderOverlay(
             }
         }
 
-        // 5. STAGE 3/4: LOCKED Yellow Framing Box + Multi-Angle Switcher + Undo Zoom
+        // 5. STAGE 3/4: LOCKED Yellow Framing Box — synced to centered Zoom Box crop geometry
         if (aiState.stage == AiFlowStage.LOCKED && result != null && aiState.showBoxOverlay) {
-            val activeBox = result.box
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                result.angles.forEachIndexed { idx, option ->
-                    if (idx != result.selectedAngleIndex) {
-                        val b = option.box
-                        drawRoundRect(
-                            color = Color.White.copy(alpha = 0.28f),
-                            topLeft = Offset(b.left * size.width, b.top * size.height),
-                            size = Size((b.right - b.left) * size.width, (b.bottom - b.top) * size.height),
-                            cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
-                            style = Stroke(
-                                width = 1.2.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
-                            )
-                        )
-                    }
-                }
+            // Zoom Box Camera always crops centered at 1/zoom; align the locked yellow frame symmetrically
+            val zoomFactor = result.suggestedZoom.coerceIn(1.0f, 5.0f)
+            val halfSpan = (0.44f / zoomFactor).coerceIn(0.14f, 0.43f)
+            val targetLeft = (0.5f - halfSpan).coerceIn(0.06f, 0.36f)
+            val targetRight = (0.5f + halfSpan).coerceIn(0.64f, 0.94f)
+            val targetTop = (0.52f - halfSpan * 0.92f).coerceIn(0.20f, 0.38f)
+            val targetBottom = (0.52f + halfSpan * 0.92f).coerceIn(0.66f, 0.85f)
 
-                val left = activeBox.left * size.width
-                val top = activeBox.top * size.height
-                val w = (activeBox.right - activeBox.left) * size.width
-                val h = (activeBox.bottom - activeBox.top) * size.height
+            val animLeft by animateFloatAsState(
+                targetValue = targetLeft,
+                animationSpec = spring(stiffness = 280f, dampingRatio = 0.78f),
+                label = "box_left"
+            )
+            val animTop by animateFloatAsState(
+                targetValue = targetTop,
+                animationSpec = spring(stiffness = 280f, dampingRatio = 0.78f),
+                label = "box_top"
+            )
+            val animRight by animateFloatAsState(
+                targetValue = targetRight,
+                animationSpec = spring(stiffness = 280f, dampingRatio = 0.78f),
+                label = "box_right"
+            )
+            val animBottom by animateFloatAsState(
+                targetValue = targetBottom,
+                animationSpec = spring(stiffness = 280f, dampingRatio = 0.78f),
+                label = "box_bottom"
+            )
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val left = animLeft * size.width
+                val top = animTop * size.height
+                val w = (animRight - animLeft) * size.width
+                val h = (animBottom - animTop) * size.height
                 val cornerLen = (minOf(w, h) * 0.16f).coerceIn(14.dp.toPx(), 28.dp.toPx())
 
                 drawRoundRect(

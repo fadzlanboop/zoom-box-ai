@@ -587,7 +587,7 @@ private fun BoxScope.ZoomBoxOverlay(
             screenHeight = parentHeight
         )
         val labelX = labelAnchor.x
-        val labelY = labelAnchor.y
+        val labelY = labelAnchor.y.coerceAtLeast(vfTop + 26.dp)
         Text(
             text = stringResource(R.string.focal_length_mm, effectiveFocalLength),
             color = Color.White,
@@ -2652,7 +2652,7 @@ fun CameraActiveScreen(
         val snapshotProviderRef = remember { mutableStateOf<(() -> Bitmap?)?>(null) }
         var aiFramingState by remember { mutableStateOf(AiFramingUiState()) }
         var ghostState by remember { mutableStateOf(GhostOverlayState()) }
-        val levelState by rememberLevelState(enabled = true)
+        val levelState by rememberLevelState(enabled = aiFramingState.stage == AiFlowStage.ALIGN_CAMERA || aiFramingState.stage == AiFlowStage.LOCKED || aiFramingState.showInfoDialog)
         val aiContext = LocalContext.current
         val loadGhostUri: (android.net.Uri?) -> Unit = { uri ->
             if (uri != null) {
@@ -3188,7 +3188,7 @@ fun CameraActiveScreen(
         // rendered content to (vfTop + vfHeight - spec offset) so the bubble
         // sits ~10dp above the viewfinder bottom edge per the Figma
         // `control-bubble` block (top 61.38%, bottom reserve 31.69%).
-        val morphBottomAnchorPx = with(LocalDensity.current) { (vfTop + vfHeight - ZoomBoxSpec.BUBBLE_BOTTOM_OFFSET_DP.dp).roundToPx() }
+        val morphBottomAnchorPx = with(LocalDensity.current) { (vfTop + vfHeight + 68.dp).roundToPx() }
         Box(
             modifier = Modifier
                 // Anchor content at horizontal center + viewfinder bottom so the

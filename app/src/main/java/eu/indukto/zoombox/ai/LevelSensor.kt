@@ -71,6 +71,10 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
         var smoothRoll = 0f
         var smoothPitch = 0f
         var initialized = false
+        var lastEmitNs = 0L
+        var lastYaw = 0f
+        var lastPitch = 0f
+        var lastRoll = 0f
         val alpha = 0.22f
 
         val listener = object : SensorEventListener {
@@ -128,15 +132,25 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                         smoothRoll += (clampedRoll - smoothRoll) * alpha
                     }
 
-                    val isLevel = abs(smoothRoll) <= 1.8f
-                    state.value = LevelState(
-                        yawDegrees = smoothYaw,
-                        rollDegrees = smoothRoll,
-                        pitchDegrees = smoothPitch,
-                        isLevel = isLevel,
-                        hasSensor = true,
-                        sensorSource = sourceLabel
-                    )
+                    val nowNs = event.timestamp
+                    val movedEnough = abs(smoothYaw - lastYaw) >= 0.4f ||
+                        abs(smoothPitch - lastPitch) >= 0.4f ||
+                        abs(smoothRoll - lastRoll) >= 0.35f
+                    if (lastEmitNs == 0L || (nowNs - lastEmitNs >= 32_000_000L && movedEnough)) {
+                        lastEmitNs = nowNs
+                        lastYaw = smoothYaw
+                        lastPitch = smoothPitch
+                        lastRoll = smoothRoll
+                        val isLevel = abs(smoothRoll) <= 1.8f
+                        state.value = LevelState(
+                            yawDegrees = smoothYaw,
+                            rollDegrees = smoothRoll,
+                            pitchDegrees = smoothPitch,
+                            isLevel = isLevel,
+                            hasSensor = true,
+                            sensorSource = sourceLabel
+                        )
+                    }
                 }
             }
 
