@@ -202,11 +202,16 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.navigationBarsPadding
 import eu.indukto.zoombox.ai.AiFlowStage
+import eu.indukto.zoombox.ai.AiCompositionIntent
 import eu.indukto.zoombox.ai.AiFramingResult
 import eu.indukto.zoombox.ai.AiFramingUiState
+import eu.indukto.zoombox.ai.AiReviewSession
 import eu.indukto.zoombox.ai.AiLearningMemory
 import eu.indukto.zoombox.ai.AiSoundFx
+import eu.indukto.zoombox.ai.AiSubjectTracker
 import eu.indukto.zoombox.ai.AiInfoDialog
+import eu.indukto.zoombox.ai.AiPostCaptureReviewDialog
+import eu.indukto.zoombox.ai.AiIntentSlider
 import eu.indukto.zoombox.ai.AiViewfinderControls
 import eu.indukto.zoombox.ai.AiViewfinderOverlay
 import eu.indukto.zoombox.ai.GhostControlsBar
@@ -2655,6 +2660,8 @@ fun CameraActiveScreen(
         val snapshotProviderRef = remember { mutableStateOf<(() -> Bitmap?)?>(null) }
         var aiFramingState by remember { mutableStateOf(AiFramingUiState()) }
         var ghostState by remember { mutableStateOf(GhostOverlayState()) }
+        var beforeScanBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+        val subjectTracker = remember { AiSubjectTracker() }
         val levelState by rememberLevelState(enabled = aiFramingState.stage != AiFlowStage.IDLE || aiFramingState.showInfoDialog)
         val aiContext = LocalContext.current
         val loadGhostUri: (android.net.Uri?) -> Unit = { uri ->
@@ -2727,30 +2734,31 @@ fun CameraActiveScreen(
             val titleLine = "${cur.subject} • ${mm}mm$evSuffix"
             val toastMsg = if (tipLine.isNotBlank()) "$titleLine\n$tipLine" else titleLine
             aiFramingState = aiFramingState.copy(
-                stage = AiFlowStage.IDLE,
+                stage = AiFlowStage.LOCKED,
                 result = cur,
                 error = null,
-                showBoxOverlay = false,
-                successToast = toastMsg
+                showBoxOverlay = true,
+                tappedPoint = null,
+                successToast = null
             )
-            aiScope.launch {
-                kotlinx.coroutines.delay(4800)
-                if (aiFramingState.successToast == toastMsg) {
-                    aiFramingState = aiFramingState.copy(successToast = null)
-                }
-            }
         }
-        val triggerAiAnalyze: () -> Unit = {
+        val runAiAnalyze: (androidx.compose.ui.geometry.Offset?) -> Unit = { tapped ->
             if (!aiFramingState.isLoading) {
+                subjectTracker.reset()
                 aiFramingState = aiFramingState.copy(
                     stage = AiFlowStage.SCANNING,
                     error = null,
-                    successToast = null
+                    successToast = null,
+                    tappedPoint = tapped,
+                    trackedCenterX = null,
+                    trackedCenterY = null,
+                    appliedLookId = null
                 )
                 val currentZoomNow = viewModel.digitalZoomRatio.value
                 val snapYaw = levelState.yawDegrees
                 val snapPitch = levelState.pitchDegrees
                 val snapOrient = levelState.orientationSnapDeg
+                val currentIntent = aiFramingState.intent
                 aiScope.launch {
                     val snap = snapshotProviderRef.value?.invoke() ?: run {
                         kotlinx.coroutines.delay(160)
@@ -2759,10 +2767,16 @@ fun CameraActiveScreen(
                     if (snap == null) {
                         aiFramingState = aiFramingState.copy(
                             stage = AiFlowStage.IDLE,
+                            tappedPoint = null,
                             error = "Pratinjau kamera belum siap. Coba lagi sebentar.",
                             showInfoDialog = true
                         )
                     } else {
+                        // Preserve pre-AI snapshot for Before/After comparison in AI Review
+                        runCatching {
+                            val copyCfg = snap.config ?: android.graphics.Bitmap.Config.ARGB_8888
+                            beforeScanBitmap = snap.copy(copyCfg, false)
+                        }
                         val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
                         val learnedHint = AiLearningMemory.buildPromptStyleHint(aiContext)
                         val res = VisionAdvisorClient.analyzeFrame(
@@ -2772,7 +2786,10 @@ fun CameraActiveScreen(
                             anchorPitch = snapPitch,
                             isIndonesian = isId,
                             learnedStyleHint = learnedHint,
-                            orientationSnapDeg = snapOrient
+                            orientationSnapDeg = snapOrient,
+                            intent = currentIntent,
+                            focusPointX = tapped?.x,
+                            focusPointY = tapped?.y
                         )
                         res.fold(
                             onSuccess = { framing ->
@@ -2780,6 +2797,7 @@ fun CameraActiveScreen(
                                     anchorYaw = levelState.yawDegrees,
                                     anchorPitch = levelState.pitchDegrees
                                 )
+                                runCatching { subjectTracker.initialize(snap, freshFraming.box) }
                                 if (aiFramingState.soundFxEnabled) {
                                     aiScope.launch { AiSoundFx.playTick() }
                                 }
@@ -2787,18 +2805,41 @@ fun CameraActiveScreen(
                                     stage = AiFlowStage.ALIGN_CAMERA,
                                     result = freshFraming,
                                     error = null,
-                                    showBoxOverlay = true
+                                    showBoxOverlay = true,
+                                    tappedPoint = null
                                 )
                             },
                             onFailure = {
                                 aiFramingState = aiFramingState.copy(
                                     stage = AiFlowStage.IDLE,
+                                    tappedPoint = null,
                                     error = it.message ?: "Gagal menganalisis adegan.",
                                     showInfoDialog = true
                                 )
                             }
                         )
                     }
+                }
+            }
+        }
+        val triggerAiAnalyze: () -> Unit = { runAiAnalyze(null) }
+
+        // Lightweight 3Hz on-device subject tracking during ALIGN_CAMERA / LOCKED
+        LaunchedEffect(aiFramingState.stage, aiFramingState.result) {
+            if (aiFramingState.stage != AiFlowStage.ALIGN_CAMERA && aiFramingState.stage != AiFlowStage.LOCKED) {
+                return@LaunchedEffect
+            }
+            while (true) {
+                kotlinx.coroutines.delay(340)
+                val liveSnap = snapshotProviderRef.value?.invoke() ?: continue
+                val tracked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    runCatching { subjectTracker.track(liveSnap) }.getOrNull()
+                }
+                if (tracked != null) {
+                    aiFramingState = aiFramingState.copy(
+                        trackedCenterX = tracked.centerX,
+                        trackedCenterY = tracked.centerY
+                    )
                 }
             }
         }
@@ -3043,6 +3084,32 @@ fun CameraActiveScreen(
             },
             onOpenInfo = {
                 aiFramingState = aiFramingState.copy(showInfoDialog = true)
+            },
+            onTapPickSubject = { normPt ->
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                runAiAnalyze(normPt)
+            },
+            onApplyAiFilter = { lookId ->
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                val prev = aiFramingState.previousLookId ?: activeLookId
+                runCatching { viewModel.setLook(lookId) }
+                aiFramingState = aiFramingState.copy(
+                    appliedLookId = lookId,
+                    previousLookId = prev
+                )
+            },
+            onUndoAiFilter = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val prev = aiFramingState.previousLookId ?: "normal"
+                runCatching { viewModel.setLook(prev) }
+                aiFramingState = aiFramingState.copy(appliedLookId = null)
+            },
+            onZoomInMore = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
+                    val nextZoom = (viewModel.digitalZoomRatio.value + 0.5f).coerceIn(1f, 5f)
+                    runCatching { viewModel.setZoom(nextZoom) }
+                }
             }
         )
 
@@ -3072,20 +3139,75 @@ fun CameraActiveScreen(
             }
         )
 
-        // Top-left AI Frame + Info (i) + Ghost Hologram controls inside viewfinder
-        AiViewfinderControls(
-            aiState = aiFramingState,
-            hasGhost = ghostState.bitmap != null,
-            modifier = Modifier.offset(x = vfX + 10.dp, y = vfTop + 12.dp),
-            onAnalyzeClick = triggerAiAnalyze,
-            onInfoClick = { aiFramingState = aiFramingState.copy(showInfoDialog = true) },
-            onPickGhostClick = {
-                launchGhostPicker()
-            },
-            onToggleGhostControls = {
-                ghostState = ghostState.copy(showControls = !ghostState.showControls)
+        // Ergonomic Thumb-Zone AI Controls Container (Bottom-Right AI Guide + Right-Edge Intent Slider)
+        Box(
+            modifier = Modifier
+                .offset(x = vfX, y = vfTop)
+                .size(width = vfWidth, height = vfHeight)
+        ) {
+            // Right-edge vertical GudoCam Intent Slider (Orang / AUTO / Latar)
+            AiIntentSlider(
+                intent = aiFramingState.intent,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 8.dp),
+                onSelectIntent = { nextIntent ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    aiFramingState = aiFramingState.copy(intent = nextIntent)
+                }
+            )
+
+            // Bottom-right Thumb-Zone AI Dock (AI Guide + Tap-to-Pick Subject + Ghost + Info + AI Review)
+            AiViewfinderControls(
+                aiState = aiFramingState,
+                hasGhost = ghostState.bitmap != null,
+                hasCapturedPhoto = capturedPhotos.isNotEmpty(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 10.dp, bottom = 10.dp),
+                onAnalyzeClick = triggerAiAnalyze,
+                onPickSubjectModeClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val nextStage = if (aiFramingState.stage == AiFlowStage.PICK_SUBJECT) {
+                        AiFlowStage.IDLE
+                    } else {
+                        AiFlowStage.PICK_SUBJECT
+                    }
+                    aiFramingState = aiFramingState.copy(stage = nextStage)
+                },
+                onInfoClick = { aiFramingState = aiFramingState.copy(showInfoDialog = true) },
+                onPickGhostClick = {
+                    launchGhostPicker()
+                },
+                onToggleGhostControls = {
+                    ghostState = ghostState.copy(showControls = !ghostState.showControls)
+                },
+                onOpenReviewClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    aiFramingState = aiFramingState.copy(showReviewDialog = true)
+                }
+            )
+        }
+
+        // Post-Capture AI Review, Before/After Compare & Polaroid EXIF Frame Dialog
+        if (aiFramingState.showReviewDialog && capturedPhotos.isNotEmpty()) {
+            val deviceLabel = remember {
+                val m = android.os.Build.MODEL.orEmpty().trim()
+                if (m.isNotBlank()) m else "Zoom Box AI"
             }
-        )
+            AiPostCaptureReviewDialog(
+                session = AiReviewSession(
+                    beforeBitmap = beforeScanBitmap,
+                    afterUri = capturedPhotos.firstOrNull(),
+                    framing = aiFramingState.result,
+                    activeLookName = lookDisplayName(viewModel, activeLookId),
+                    cameraModel = deviceLabel
+                ),
+                onDismiss = {
+                    aiFramingState = aiFramingState.copy(showReviewDialog = false)
+                }
+            )
+        }
 
         // AI explanation dialog when tapping the circular (i) button
         if (aiFramingState.showInfoDialog) {
@@ -3415,6 +3537,28 @@ fun CameraActiveScreen(
                                 captureFocalLength = effectiveFocalLength,
                                 captureLensNativeFocalMm = nativeFocalForCrop
                             )
+                            // After capturing an AI-framed shot, automatically return zoom to 1.0x (wide 23mm)
+                            // and clear the active overlay so the next AI scan sees the full wide scene
+                            // (while preserving `result` for Post-Capture AI Review & EXIF Frame).
+                            val wasAiActive = aiFramingState.stage == AiFlowStage.LOCKED ||
+                                aiFramingState.stage == AiFlowStage.ALIGN_CAMERA ||
+                                aiFramingState.showBoxOverlay
+                            if (wasAiActive) {
+                                subjectTracker.reset()
+                                if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
+                                    runCatching { viewModel.setZoom(1.0f) }
+                                }
+                                if (kotlin.math.abs(aiFramingState.result?.suggestedEv ?: 0f) >= 0.2f) {
+                                    runCatching { viewModel.setExposure(0f) }
+                                }
+                                aiFramingState = aiFramingState.copy(
+                                    stage = AiFlowStage.IDLE,
+                                    showBoxOverlay = false,
+                                    tappedPoint = null,
+                                    trackedCenterX = null,
+                                    trackedCenterY = null
+                                )
+                            }
                         },
                         onCaptureError = { exc ->
                             // Without this, a CameraX failure would leave

@@ -68,7 +68,10 @@ object VisionAdvisorClient {
         lighting: SceneLightingProfile? = null,
         learnedStyleHint: String = "",
         anchorPitch: Float = 0f,
-        orientationSnapDeg: Int = 0
+        orientationSnapDeg: Int = 0,
+        intent: AiCompositionIntent = AiCompositionIntent.AUTO,
+        uprightFocusX: Float? = null,
+        uprightFocusY: Float? = null
     ): String {
         val lang = if (isIndonesian) "Bahasa Indonesia" else "English"
         val zStr = String.format(Locale.US, "%.1f", currentZoom)
@@ -87,10 +90,20 @@ object VisionAdvisorClient {
         }
         val taste = if (learnedStyleHint.isNotBlank()) " $learnedStyleHint" else ""
         val orientTag = if (orientationSnapDeg == 90 || orientationSnapDeg == -90) "LANDSCAPE_WIDE" else "PORTRAIT_VERTICAL"
-        return "Pro photographer AI (zoom ${zStr}x, base 23mm, orient=$orientTag, light=$lightTags, pitch=$pitchTag).$taste " +
-            "1) Detect ONLY the 1 main subject near center/Zoom Box (exact name, never 'Objek'). " +
-            "2) Place off-center for scenery/portrait/minimalist (targetX=0.33 or 0.67, targetY=0.58-0.66 so scenery dominates 2/3); center (0.5,0.45) ONLY for symmetry/frame-in-frame/flat-lay/macro. " +
-            "3) If pitch=TILTED_DOWN on standing object/person, advise upright eye-level in angleTip. Pick best zoom (1.0=23mm wide, 1.3=30mm, 1.5=35mm, 2.2=50mm, 2.8=65mm). " +
+        val intentTag = when (intent) {
+            AiCompositionIntent.PERSON -> "PRIORITIZE_PERSON_PORTRAIT"
+            AiCompositionIntent.BACKGROUND -> "PRIORITIZE_SCENIC_BACKGROUND_2_3"
+            AiCompositionIntent.AUTO -> "AUTO_BALANCED"
+        }
+        val focusTag = if (uprightFocusX != null && uprightFocusY != null) {
+            val fx = String.format(Locale.US, "%.2f", uprightFocusX)
+            val fy = String.format(Locale.US, "%.2f", uprightFocusY)
+            " USER_TAPPED_SUBJECT=($fx,$fy) — MUST frame this exact tapped object/person as the main subject and trim surrounding clutter."
+        } else ""
+        return "Pro photographer AI (zoom ${zStr}x, base 23mm, orient=$orientTag, intent=$intentTag, light=$lightTags, pitch=$pitchTag).$taste$focusTag " +
+            "1) Detect ONLY the 1 main subject (if USER_TAPPED_SUBJECT is set, name the exact object at that coordinate; never say 'Objek'). " +
+            "2) Place off-center for scenery/portrait/minimalist (targetX=0.33 or 0.67, targetY=0.58-0.66 so scenery dominates 2/3); center (0.5,0.45) ONLY for symmetry/reflection/frame-in-frame/flat-lay/macro. " +
+            "3) Give a concrete physical Summary tip in angleTip (e.g. crouch slightly, tilt slightly down, keep phone level, step closer). Pick best zoom (1.0=23mm wide, 1.3=30mm, 1.5=35mm, 2.2=50mm, 2.8=65mm, 3.5=80mm). " +
             "Reply ONLY minified JSON in $lang: " +
             """{"lightingNote":"short tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[t,l,b,r],"angleTip":"1 short move","zoomReason":"why mm","angles":[{"label":"<Style> <mm>mm","zoom":1.3,"rule":"NEGATIVE_SPACE|RULE_OF_THIRDS|GOLDEN_RATIO|HORIZON_LOW_SKY|NATURAL_FRAME|SYMMETRY_LEADING|PORTRAIT_EYE_LINE|TRIANGLE_PYRAMID|DIAGONAL_DYNAMIC|SILHOUETTE_BACKLIGHT|FLAT_LAY_OVERHEAD|LOW_ANGLE_HERO|CENTER_DOMINANT","targetX":0.33,"targetY":0.62,"box":[t,l,b,r],"composition":"<Rule>","tip":"short move"}]}]}""" +
             " Coords 0..1, zoom 1.0..3.5."
@@ -103,12 +116,18 @@ object VisionAdvisorClient {
         anchorPitch: Float = 0f,
         isIndonesian: Boolean = true,
         learnedStyleHint: String = "",
-        orientationSnapDeg: Int = 0
+        orientationSnapDeg: Int = 0,
+        intent: AiCompositionIntent = AiCompositionIntent.AUTO,
+        focusPointX: Float? = null,
+        focusPointY: Float? = null
     ): Result<AiFramingResult> = withContext(Dispatchers.IO) {
         runCatching {
             val startMs = System.currentTimeMillis()
             val activeBitmap = cropToActiveZoomRegion(bitmap, currentZoom)
             val uprightBitmap = rotateBitmapUpright(activeBitmap, orientationSnapDeg)
+            val uprightFocus = if (focusPointX != null && focusPointY != null) {
+                mapScreenPointToUpright(focusPointX, focusPointY, orientationSnapDeg)
+            } else null
             try {
             val lighting = analyzeLightingAndGaps(uprightBitmap)
             val jpegBytes = compressForUpload(uprightBitmap, maxDim = 384, quality = 56)
@@ -120,7 +139,7 @@ object VisionAdvisorClient {
                 val now = System.currentTimeMillis()
                 if (now >= primaryQuotaBlockedUntilMs) {
                     val primaryAi = runCatching {
-                        val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian, lighting, learnedStyleHint, anchorPitch, orientationSnapDeg), "UTF-8")
+                        val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian, lighting, learnedStyleHint, anchorPitch, orientationSnapDeg, intent, uprightFocus?.first, uprightFocus?.second), "UTF-8")
                         val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
                         val url = "$XRINA_BASE/ai/chatgpt?text=$encodedPrompt&image=$encodedImage"
                         val body = httpGetString(url)
@@ -254,6 +273,13 @@ object VisionAdvisorClient {
             val matrix = Matrix().apply { postRotate(-snapDeg.toFloat()) }
             Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
         }.getOrDefault(source)
+    }
+
+    private fun mapScreenPointToUpright(sx: Float, sy: Float, snapDeg: Int): Pair<Float, Float> = when (snapDeg) {
+        90 -> sy.coerceIn(0f, 1f) to (1f - sx).coerceIn(0f, 1f)
+        -90 -> (1f - sy).coerceIn(0f, 1f) to sx.coerceIn(0f, 1f)
+        180 -> (1f - sx).coerceIn(0f, 1f) to (1f - sy).coerceIn(0f, 1f)
+        else -> sx.coerceIn(0f, 1f) to sy.coerceIn(0f, 1f)
     }
 
     private fun mapUprightPointToScreen(ux: Float, uy: Float, snapDeg: Int): Pair<Float, Float> = when (snapDeg) {

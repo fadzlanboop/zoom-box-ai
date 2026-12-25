@@ -13,8 +13,8 @@ android {
     minSdk = 29
     targetSdk = 36
     val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
-    versionCode = 30320 + ciRunNumber
-    versionName = if (ciRunNumber > 0) "3.2.12-b$ciRunNumber" else "3.2.12"
+    versionCode = 30331 + ciRunNumber
+    versionName = if (ciRunNumber > 0) "3.3.1-b$ciRunNumber" else "3.3.1"
   }
 
   // Release keystore credentials come from environment variables.

@@ -1,6 +1,7 @@
 package eu.indukto.zoombox.ai
 
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.ui.geometry.Offset
 
 /**
@@ -8,10 +9,20 @@ import androidx.compose.ui.geometry.Offset
  */
 enum class AiFlowStage {
     IDLE,
+    PICK_SUBJECT,
     SCANNING,
     SELECT_SUBJECT,
     ALIGN_CAMERA,
     LOCKED
+}
+
+/**
+ * User framing priority (GudoCam-inspired Intent slider): Person vs Auto vs Background.
+ */
+enum class AiCompositionIntent(val labelId: String, val labelEn: String) {
+    PERSON("Orang", "Person"),
+    AUTO("AUTO", "AUTO"),
+    BACKGROUND("Latar", "Background")
 }
 
 /**
@@ -143,10 +154,28 @@ data class AiFramingUiState(
     val showBoxOverlay: Boolean = true,
     val autoZoomEnabled: Boolean = true,
     val soundFxEnabled: Boolean = true,
-    val successToast: String? = null
+    val successToast: String? = null,
+    val intent: AiCompositionIntent = AiCompositionIntent.AUTO,
+    val tappedPoint: Offset? = null,
+    val appliedLookId: String? = null,
+    val previousLookId: String? = null,
+    val trackedCenterX: Float? = null,
+    val trackedCenterY: Float? = null,
+    val showReviewDialog: Boolean = false
 ) {
     val isLoading: Boolean get() = stage == AiFlowStage.SCANNING
 }
+
+/**
+ * Post-capture session data for Before/After comparison, AI Review & Polaroid EXIF Frame export.
+ */
+data class AiReviewSession(
+    val beforeBitmap: Bitmap?,
+    val afterUri: Uri?,
+    val framing: AiFramingResult?,
+    val activeLookName: String,
+    val cameraModel: String
+)
 
 /**
  * Device 3-axis orientation reading for the live horizon & interactive square alignment.

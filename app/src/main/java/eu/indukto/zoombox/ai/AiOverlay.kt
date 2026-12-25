@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -29,14 +30,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -152,83 +157,188 @@ private fun Modifier.adaptiveAiPill(
 fun AiViewfinderControls(
     aiState: AiFramingUiState,
     hasGhost: Boolean,
+    hasCapturedPhoto: Boolean = false,
     modifier: Modifier = Modifier,
     onAnalyzeClick: () -> Unit,
+    onPickSubjectModeClick: () -> Unit = {},
     onInfoClick: () -> Unit,
     onPickGhostClick: () -> Unit,
-    onToggleGhostControls: () -> Unit
+    onToggleGhostControls: () -> Unit,
+    onOpenReviewClick: () -> Unit = {}
 ) {
     val isActive = aiState.stage != AiFlowStage.IDLE
-    Row(
+    val isPickMode = aiState.stage == AiFlowStage.PICK_SUBJECT
+    val isIndonesian = Locale.getDefault().language.let { it == "in" || it == "id" }
+
+    Column(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        // Primary thumb-zone row: Pick Subject (DokaCam tap-to-pick) + AI Guide (GudoCam bottom-right)
         Row(
-            modifier = Modifier
-                .height(34.dp)
-                .adaptiveAiPill(active = isActive, cornerRadius = 17.dp)
-                .clickable(enabled = !aiState.isLoading, onClick = onAnalyzeClick)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (aiState.isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 1.8.dp,
-                    color = AccentYellow
-                )
-            } else {
+            // Tap-to-Pick Subject toggle
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .adaptiveAiPill(active = isPickMode, cornerRadius = 18.dp)
+                    .clickable(enabled = !aiState.isLoading, onClick = onPickSubjectModeClick),
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = "AI Frame",
-                    tint = if (isActive) AccentYellow else Color.White,
+                    imageVector = Icons.Rounded.CenterFocusStrong,
+                    contentDescription = if (isIndonesian) "Pilih objek manual" else "Tap to pick subject",
+                    tint = if (isPickMode) AccentYellow else Color.White.copy(alpha = 0.90f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            // Primary AI Guide button
+            Row(
+                modifier = Modifier
+                    .height(36.dp)
+                    .adaptiveAiPill(active = isActive && !isPickMode, cornerRadius = 18.dp)
+                    .clickable(enabled = !aiState.isLoading, onClick = onAnalyzeClick)
+                    .padding(horizontal = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (aiState.isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp),
+                        strokeWidth = 1.9.dp,
+                        color = AccentYellow
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = "AI Guide",
+                        tint = if (isActive) AccentYellow else Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Text(
+                    text = when {
+                        aiState.isLoading -> if (isIndonesian) "Analisis..." else "Analyzing..."
+                        aiState.stage == AiFlowStage.LOCKED -> if (isIndonesian) "AI Siap" else "AI Ready"
+                        else -> "AI Guide"
+                    },
+                    color = if (isActive) AccentYellow else Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        // Secondary compact utility row right below AI Guide (easy thumb reach)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .adaptiveAiPill(active = hasGhost, cornerRadius = 16.dp)
+                    .clickable(onClick = if (hasGhost) onToggleGhostControls else onPickGhostClick),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Image,
+                    contentDescription = "Ghost hologram",
+                    tint = if (hasGhost) AccentYellow else Color.White.copy(alpha = 0.85f),
                     modifier = Modifier.size(15.dp)
                 )
             }
-            Text(
-                text = when {
-                    aiState.isLoading -> stringResource(R.string.ai_btn_scanning)
-                    aiState.autoZoomEnabled -> stringResource(R.string.ai_btn_auto)
-                    else -> "AI"
-                },
-                color = if (isActive) AccentYellow else Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
 
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .adaptiveAiPill(active = isActive || aiState.error != null, cornerRadius = 17.dp)
-                .clickable(onClick = onInfoClick),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Info,
-                contentDescription = "Info panduan AI",
-                tint = if (isActive) AccentYellow else if (aiState.error != null) Color(0xFFFF7A7A) else Color.White.copy(alpha = 0.85f),
-                modifier = Modifier.size(17.dp)
-            )
-        }
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .adaptiveAiPill(active = isActive || aiState.error != null, cornerRadius = 16.dp)
+                    .clickable(onClick = onInfoClick),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Info,
+                    contentDescription = "Info AI",
+                    tint = if (isActive) AccentYellow else if (aiState.error != null) Color(0xFFFF7A7A) else Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
 
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .adaptiveAiPill(active = hasGhost, cornerRadius = 17.dp)
-                .clickable(onClick = if (hasGhost) onToggleGhostControls else onPickGhostClick),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Image,
-                contentDescription = "Ghost hologram referensi",
-                tint = if (hasGhost) AccentYellow else Color.White.copy(alpha = 0.85f),
-                modifier = Modifier.size(16.dp)
-            )
+            if (hasCapturedPhoto) {
+                Row(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .adaptiveAiPill(active = false, cornerRadius = 16.dp)
+                        .clickable(onClick = onOpenReviewClick)
+                        .padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Compare,
+                        contentDescription = "AI Review",
+                        tint = AccentYellow,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Review",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * GudoCam-inspired right-edge vertical Intent selector (Orang / AUTO / Latar) in thumb reach.
+ */
+@Composable
+fun AiIntentSlider(
+    intent: AiCompositionIntent,
+    modifier: Modifier = Modifier,
+    onSelectIntent: (AiCompositionIntent) -> Unit
+) {
+    val isIndonesian = Locale.getDefault().language.let { it == "in" || it == "id" }
+    Column(
+        modifier = modifier
+            .adaptiveAiPill(active = intent != AiCompositionIntent.AUTO, cornerRadius = 16.dp)
+            .padding(horizontal = 5.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        listOf(
+            AiCompositionIntent.PERSON,
+            AiCompositionIntent.AUTO,
+            AiCompositionIntent.BACKGROUND
+        ).forEach { opt ->
+            val selected = opt == intent
+            val label = if (isIndonesian) opt.labelId else opt.labelEn
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (selected) AccentYellow else Color.Transparent)
+                    .clickable { onSelectIntent(opt) }
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    color = if (selected) Color(0xFF16130A) else Color.White.copy(alpha = 0.78f),
+                    fontSize = 9.sp,
+                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
@@ -443,7 +553,11 @@ fun AiViewfinderOverlay(
     onSelectAngle: (Int) -> Unit,
     onUndoZoom: (Float) -> Unit,
     onDismissBox: () -> Unit,
-    onOpenInfo: () -> Unit
+    onOpenInfo: () -> Unit,
+    onTapPickSubject: (Offset) -> Unit = {},
+    onApplyAiFilter: (String) -> Unit = {},
+    onUndoAiFilter: () -> Unit = {},
+    onZoomInMore: () -> Unit = {}
 ) {
     val animatedRoll by animateFloatAsState(
         targetValue = levelState.rollDegrees,
@@ -479,8 +593,10 @@ fun AiViewfinderOverlay(
         // as well as centered symmetry/frame-in-frame in ALL 360° orientations (Portrait, Landscape L/R, 180°).
         val desiredX = result.activeAngle.targetX.coerceIn(0.24f, 0.76f)
         val desiredY = result.activeAngle.targetY.coerceIn(0.26f, 0.74f)
-        val sox = (result.box.centerX - desiredX) * 1.25f
-        val soy = (result.box.centerY - desiredY) * 1.25f
+        val liveSubX = aiState.trackedCenterX ?: result.box.centerX
+        val liveSubY = aiState.trackedCenterY ?: result.box.centerY
+        val sox = (liveSubX - desiredX) * 1.25f
+        val soy = (liveSubY - desiredY) * 1.25f
 
         val snapDeg = levelState.orientationSnapDeg
         val (initUserX, initUserY) = when (snapDeg) {
@@ -642,6 +758,12 @@ fun AiViewfinderOverlay(
 
         // 2. Kapi-style top translucent instruction banner
         val bannerText: String? = when (aiState.stage) {
+            AiFlowStage.PICK_SUBJECT -> {
+                if (isIndonesian) "Ketuk objek di layar yang ingin difoto AI" else "Tap any subject on screen for AI"
+            }
+            AiFlowStage.SCANNING -> {
+                if (isIndonesian) "AI sedang menganalisis, tahan sebentar..." else "AI is analyzing, please hold still..."
+            }
             AiFlowStage.SELECT_SUBJECT -> {
                 if (isIndonesian) "Ketuk objek yang ingin difoto" else "Tap the subject to frame"
             }
@@ -774,6 +896,61 @@ fun AiViewfinderOverlay(
             }
         }
 
+        // 2b. STAGE 0 (DokaCam Tap-to-Pick): Tap any subject on viewfinder before AI renders
+        if (aiState.stage == AiFlowStage.PICK_SUBJECT) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures { tapOffset ->
+                            val nx = (tapOffset.x / size.width.coerceAtLeast(1)).coerceIn(0.08f, 0.92f)
+                            val ny = (tapOffset.y / size.height.coerceAtLeast(1)).coerceIn(0.10f, 0.90f)
+                            onTapPickSubject(Offset(nx, ny))
+                        }
+                    }
+            )
+        }
+
+        // 2c. SCANNING indicator box on user-tapped subject (DokaCam / Kapi Cam style)
+        val tappedPt = aiState.tappedPoint
+        if (aiState.stage == AiFlowStage.SCANNING && tappedPt != null) {
+            val boxW = 96.dp
+            val boxH = 96.dp
+            val bx = (containerW * tappedPt.x - boxW / 2f).coerceIn(8.dp, (containerW - boxW - 8.dp).coerceAtLeast(8.dp))
+            val by = (containerH * tappedPt.y - boxH / 2f).coerceIn(56.dp, (containerH - boxH - 40.dp).coerceAtLeast(56.dp))
+            Column(
+                modifier = Modifier.offset(x = bx, y = by),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Canvas(modifier = Modifier.size(width = boxW, height = boxH)) {
+                    val c = 20.dp.toPx()
+                    val st = 3.dp.toPx()
+                    drawLine(AccentYellow, Offset(0f, 0f), Offset(c, 0f), st, StrokeCap.Round)
+                    drawLine(AccentYellow, Offset(0f, 0f), Offset(0f, c), st, StrokeCap.Round)
+                    drawLine(AccentYellow, Offset(size.width, 0f), Offset(size.width - c, 0f), st, StrokeCap.Round)
+                    drawLine(AccentYellow, Offset(size.width, 0f), Offset(size.width, c), st, StrokeCap.Round)
+                    drawLine(AccentYellow, Offset(0f, size.height), Offset(c, size.height), st, StrokeCap.Round)
+                    drawLine(AccentYellow, Offset(0f, size.height), Offset(0f, size.height - c), st, StrokeCap.Round)
+                    drawLine(AccentYellow, Offset(size.width, size.height), Offset(size.width - c, size.height), st, StrokeCap.Round)
+                    drawLine(AccentYellow, Offset(size.width, size.height), Offset(size.width, size.height - c), st, StrokeCap.Round)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AccentYellow)
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (isIndonesian) "Subjek" else "Subject",
+                        color = Color(0xFF16130A),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+        }
+
         // 3. STAGE 1: Interactive Subject Selection (tappable white corner brackets)
         if (aiState.stage == AiFlowStage.SELECT_SUBJECT && result != null) {
             result.subjects.forEachIndexed { idx, sub ->
@@ -886,62 +1063,62 @@ fun AiViewfinderOverlay(
             }
         }
 
-        // 5. STAGE 3/4: LOCKED Yellow Framing Box + Pro Photographer Visual Composition Guides
+        // 5. STAGE 3/4: Persistent GudoCam + Kapi Cam LOCKED Guide, Subject Label, Summary & Quick Pills
         if (aiState.stage == AiFlowStage.LOCKED && result != null && aiState.showBoxOverlay) {
-            val zoomFactor = result.suggestedZoom.coerceIn(1.0f, 5.0f)
-            val halfSpan = (0.44f / zoomFactor).coerceIn(0.14f, 0.43f)
-            val targetLeft = (0.5f - halfSpan).coerceIn(0.06f, 0.36f)
-            val targetRight = (0.5f + halfSpan).coerceIn(0.64f, 0.94f)
-            val targetTop = (0.52f - halfSpan * 0.92f).coerceIn(0.20f, 0.38f)
-            val targetBottom = (0.52f + halfSpan * 0.92f).coerceIn(0.66f, 0.85f)
+            val subW = result.box.width.coerceIn(0.22f, 0.72f)
+            val subH = result.box.height.coerceIn(0.22f, 0.68f)
+            val liveCx = (aiState.trackedCenterX ?: result.activeAngle.targetX).coerceIn(subW * 0.5f + 0.04f, 1f - subW * 0.5f - 0.04f)
+            val liveCy = (aiState.trackedCenterY ?: result.activeAngle.targetY).coerceIn(subH * 0.5f + 0.10f, 1f - subH * 0.5f - 0.16f)
 
             val animLeft by animateFloatAsState(
-                targetValue = targetLeft,
-                animationSpec = spring(stiffness = 280f, dampingRatio = 0.78f),
+                targetValue = (liveCx - subW * 0.5f).coerceIn(0.05f, 0.75f),
+                animationSpec = spring(stiffness = 240f, dampingRatio = 0.80f),
                 label = "box_left"
             )
             val animTop by animateFloatAsState(
-                targetValue = targetTop,
-                animationSpec = spring(stiffness = 280f, dampingRatio = 0.78f),
+                targetValue = (liveCy - subH * 0.5f).coerceIn(0.10f, 0.65f),
+                animationSpec = spring(stiffness = 240f, dampingRatio = 0.80f),
                 label = "box_top"
             )
             val animRight by animateFloatAsState(
-                targetValue = targetRight,
-                animationSpec = spring(stiffness = 280f, dampingRatio = 0.78f),
+                targetValue = (liveCx + subW * 0.5f).coerceIn(0.25f, 0.95f),
+                animationSpec = spring(stiffness = 240f, dampingRatio = 0.80f),
                 label = "box_right"
             )
             val animBottom by animateFloatAsState(
-                targetValue = targetBottom,
-                animationSpec = spring(stiffness = 280f, dampingRatio = 0.78f),
+                targetValue = (liveCy + subH * 0.5f).coerceIn(0.25f, 0.86f),
+                animationSpec = spring(stiffness = 240f, dampingRatio = 0.80f),
                 label = "box_bottom"
             )
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val left = animLeft * size.width
-                val top = animTop * size.height
-                val w = (animRight - animLeft) * size.width
-                val h = (animBottom - animTop) * size.height
-                val cornerLen = (minOf(w, h) * 0.16f).coerceIn(14.dp.toPx(), 28.dp.toPx())
 
-                // Draw pro-photographer guide lines & power point inside the locked frame
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                // Full-viewfinder pro-photographer composition lines (GudoCam style)
                 drawProCompositionGuide(
                     rule = result.rule,
-                    left = left,
-                    top = top,
-                    w = w,
-                    h = h,
+                    left = 0f,
+                    top = 0f,
+                    w = size.width,
+                    h = size.height,
                     targetX = result.activeAngle.targetX,
                     targetY = result.activeAngle.targetY
                 )
 
+                // Tracked subject frame with crisp corner brackets
+                val left = animLeft * size.width
+                val top = animTop * size.height
+                val w = (animRight - animLeft) * size.width
+                val h = (animBottom - animTop) * size.height
+                val cornerLen = (minOf(w, h) * 0.18f).coerceIn(14.dp.toPx(), 26.dp.toPx())
+
                 drawRoundRect(
-                    color = AccentYellow.copy(alpha = 0.85f),
+                    color = AccentYellow.copy(alpha = 0.72f),
                     topLeft = Offset(left, top),
                     size = Size(w, h),
                     cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
-                    style = Stroke(width = 2.dp.toPx())
+                    style = Stroke(width = 1.8.dp.toPx())
                 )
 
-                val bracketStroke = 3.5.dp.toPx()
+                val bracketStroke = 3.2.dp.toPx()
                 val r = Offset(left + w, top + h)
                 drawLine(AccentYellow, Offset(left, top), Offset(left + cornerLen, top), bracketStroke, StrokeCap.Round)
                 drawLine(AccentYellow, Offset(left, top), Offset(left, top + cornerLen), bracketStroke, StrokeCap.Round)
@@ -953,80 +1130,167 @@ fun AiViewfinderOverlay(
                 drawLine(AccentYellow, Offset(r.x, r.y), Offset(r.x, r.y - cornerLen), bracketStroke, StrokeCap.Round)
             }
 
-            Row(
+            // Subject label pill anchored cleanly above tracked subject box (GudoCam style)
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 12.dp, start = 8.dp, end = 8.dp)
-                    .adaptiveAiPill(active = true, cornerRadius = 20.dp)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .offset(
+                        x = (containerW * animLeft).coerceIn(8.dp, (containerW - 120.dp).coerceAtLeast(8.dp)),
+                        y = (containerH * animTop - 24.dp).coerceAtLeast(54.dp)
+                    )
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(AccentYellow)
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
             ) {
-                result.angles.forEachIndexed { idx, option ->
-                    val selected = idx == result.selectedAngleIndex
-                    val chipZoom = String.format(Locale.US, "%.1f×", option.zoom)
-                    val baseChip = if (option.label.endsWith("mm", ignoreCase = true)) option.label else "${option.label} $chipZoom"
-                    val chipText = "${if (idx == 0) "★ " else ""}$baseChip"
-                    Row(
+                Text(
+                    text = result.subject,
+                    color = Color(0xFF16130A),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Bottom-left/center Thumb-Zone Stack: GudoCam Summary Card + Kapi AI Pick Filter & Zoom +0.5x
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 10.dp, end = 138.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val summaryTip = result.angleTip.trim().ifBlank { result.activeAngle.tip.trim() }
+                if (summaryTip.isNotBlank()) {
+                    Column(
                         modifier = Modifier
+                            .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) AccentYellow else Color.White.copy(alpha = 0.14f))
-                            .clickable { onSelectAngle(idx) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .background(Color(0xC8141417))
+                            .border(1.dp, AccentYellow.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = chipText,
-                            color = if (selected) Color(0xFF1A160B) else Color.White,
+                            text = "Summary",
+                            color = AccentYellow,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = summaryTip,
+                            color = Color.White.copy(alpha = 0.94f),
                             fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
+                            lineHeight = 14.sp,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                val hasMatchingAngle = result.angles.any { abs(it.zoom - result.previousZoom) < 0.15f }
-                if (!hasMatchingAngle && abs(result.previousZoom - result.suggestedZoom) >= 0.15f) {
-                    val prevLabel = String.format(Locale.US, "%.1f×", result.previousZoom)
+                // Horizontally scrollable thumb-zone action pills: AI Pick Filter (Apply/Undo), Zoom +0.5x, Angles, Close
+                Row(
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Kapi / GudoCam 1-tap AI Pick Filter (Apply / Undo)
+                    if (result.recommendedLookId.isNotBlank()) {
+                        val isApplied = aiState.appliedLookId == result.recommendedLookId
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (isApplied) LevelGreen else AccentYellow)
+                                .clickable {
+                                    if (isApplied) onUndoAiFilter() else onApplyAiFilter(result.recommendedLookId)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isApplied) Icons.Rounded.Refresh else Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = Color(0xFF16130A),
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = if (isApplied) {
+                                    if (isIndonesian) "Batal ${result.recommendedLookName}" else "Undo ${result.recommendedLookName}"
+                                } else {
+                                    "AI Pick: ${result.recommendedLookName}"
+                                },
+                                color = Color(0xFF16130A),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    // Kapi Cam "Zoom In More" quick pill (+0.5x)
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .clickable { onUndoZoom(result.previousZoom) }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xCC1C1C20))
+                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                            .clickable(onClick = onZoomInMore)
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Kembali ke zoom sebelumnya",
-                            tint = Color.White.copy(alpha = 0.85f),
+                            imageVector = Icons.Rounded.ZoomIn,
+                            contentDescription = "Zoom In More",
+                            tint = Color.White,
                             modifier = Modifier.size(12.dp)
                         )
                         Text(
-                            text = prevLabel,
-                            color = Color.White.copy(alpha = 0.85f),
+                            text = "+0.5×",
+                            color = Color.White,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    // Curated angle chips
+                    result.angles.forEachIndexed { idx, option ->
+                        val selected = idx == result.selectedAngleIndex
+                        val chipZoom = String.format(Locale.US, "%.1f×", option.zoom)
+                        val baseChip = if (option.label.endsWith("mm", ignoreCase = true)) option.label else "${option.label} $chipZoom"
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (selected) Color.White else Color(0xCC1C1C20))
+                                .clickable { onSelectAngle(idx) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = baseChip,
+                                color = if (selected) Color(0xFF16130A) else Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    // Dismiss button
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCC1C1C20))
+                            .clickable(onClick = onDismissBox),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Tutup panduan AI",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
-
-                Icon(
-                    imageVector = Icons.Rounded.Info,
-                    contentDescription = "Lihat penjelasan AI",
-                    tint = AccentYellow,
-                    modifier = Modifier.size(18.dp).clickable(onClick = onOpenInfo)
-                )
-
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Tutup kotak AI",
-                    tint = Color.White.copy(alpha = 0.8f),
-                    modifier = Modifier.size(16.dp).clickable(onClick = onDismissBox)
-                )
             }
         }
     }
