@@ -91,12 +91,14 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                     val rawYaw: Float
                     val rawRoll: Float
                     val rawPitch: Float
+                    var currentRot3x3: Rotation3x3? = null
 
                     val isRotVec = event.sensor.type == Sensor.TYPE_ROTATION_VECTOR ||
                         event.sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR
 
                     if (isRotVec && event.values.size >= 3) {
                         SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+                        currentRot3x3 = Rotation3x3.fromArray(rotationMatrix)
                         // Direct 3D vector math from rotationMatrix (device -> world ENU):
                         // Eliminates AOSP remapCoordinateSystem ±180° roll flips & gimbal lock completely!
                         // Back camera forward vector = -Z_dev = (-R[2], -R[5], -R[8])
@@ -172,9 +174,9 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                         // crisp & responsive when panning/tilting fast (zero lag).
                         val angularSpeed = abs(dyaw) + abs(dpitchRaw)
                         val dynAlpha = when {
-                            angularSpeed < 0.30f -> 0.18f
-                            angularSpeed < 1.10f -> 0.34f
-                            else -> 0.58f
+                            angularSpeed < 0.28f -> 0.26f
+                            angularSpeed < 1.00f -> 0.48f
+                            else -> 0.78f
                         }
                         smoothYaw += dyaw * dynAlpha
                         smoothPitch += dpitchRaw * dynAlpha
@@ -233,7 +235,8 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                             isHandSteady = isSteadyNow,
                             shakeLevel = shakeNorm,
                             yawRateDegPerSec = smoothYawRate,
-                            pitchRateDegPerSec = smoothPitchRate
+                            pitchRateDegPerSec = smoothPitchRate,
+                            rotationMatrix = currentRot3x3
                         )
                     }
                 }

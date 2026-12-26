@@ -173,6 +173,38 @@ data class AiDetectedSubject(
 /**
  * Result returned by the v3.0 AI Director Pro Engine (Zoom + Composition + Exposure EV + Film Look + Score).
  */
+
+/**
+ * Immutable 3x3 device-to-world ENU rotation matrix (row-major) for exact zero-drift 3D pinhole projection (v4.3.1).
+ */
+data class Rotation3x3(
+    val m00: Float = 1f, val m01: Float = 0f, val m02: Float = 0f,
+    val m10: Float = 0f, val m11: Float = 1f, val m12: Float = 0f,
+    val m20: Float = 0f, val m21: Float = 0f, val m22: Float = 1f
+) {
+    /** Computes R * (x, y, z) (device -> world ENU). */
+    fun mulVec(x: Float, y: Float, z: Float): Triple<Float, Float, Float> = Triple(
+        m00 * x + m01 * y + m02 * z,
+        m10 * x + m11 * y + m12 * z,
+        m20 * x + m21 * y + m22 * z
+    )
+
+    /** Computes R^T * (x, y, z) (world ENU -> device). */
+    fun mulTransposeVec(x: Float, y: Float, z: Float): Triple<Float, Float, Float> = Triple(
+        m00 * x + m10 * y + m20 * z,
+        m01 * x + m11 * y + m21 * z,
+        m02 * x + m12 * y + m22 * z
+    )
+
+    companion object {
+        fun fromArray(m: FloatArray): Rotation3x3 = Rotation3x3(
+            m[0], m[1], m[2],
+            m[3], m[4], m[5],
+            m[6], m[7], m[8]
+        )
+    }
+}
+
 data class AiFramingResult(
     val subjects: List<AiDetectedSubject>,
     val selectedSubjectIndex: Int = 0,
@@ -180,6 +212,7 @@ data class AiFramingResult(
     val previousZoom: Float = 1.0f,
     val anchorYaw: Float = 0f,
     val anchorPitch: Float = 0f,
+    val anchorRotation: Rotation3x3? = null,
     val sourceMode: String = "AI",
     val lightingNote: String = "",
     val suggestedEv: Float = 0f,
@@ -272,7 +305,8 @@ data class LevelState(
     val isHandSteady: Boolean = true,
     val shakeLevel: Float = 0f,
     val yawRateDegPerSec: Float = 0f,
-    val pitchRateDegPerSec: Float = 0f
+    val pitchRateDegPerSec: Float = 0f,
+    val rotationMatrix: Rotation3x3? = null
 )
 
 /**

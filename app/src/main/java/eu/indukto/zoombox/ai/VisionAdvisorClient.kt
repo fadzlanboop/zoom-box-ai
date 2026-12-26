@@ -49,9 +49,9 @@ import kotlin.math.min
 object VisionAdvisorClient {
 
     private const val XRINA_BASE = "https://apiii-xrina.my.id"
-    private const val TIMEOUT_MS = 5_000
-    private const val UPLOAD_TIMEOUT_MS = 3_500
-    private const val GLOBAL_AI_DEADLINE_MS = 6_500L
+    private const val TIMEOUT_MS = 3_600
+    private const val UPLOAD_TIMEOUT_MS = 2_400
+    private const val GLOBAL_AI_DEADLINE_MS = 4_500L
     private const val QUOTA_COOLDOWN_MS = 90_000L
     private const val TRANSIENT_ERROR_COOLDOWN_MS = 20_000L
 
@@ -470,7 +470,7 @@ object VisionAdvisorClient {
         }
         return "Pro photographer AI (z=${zStr}x,23mm,$orientTag,$intentTag,$lightTags,$pitchTag).$taste$focusTag$lookaheadTag$mlTag$motionTag$compareTag " +
             "Rules: " +
-            "1)PREDICT_USER_INTENT & FULL_FRAME_HERO: Scan the ENTIRE frame (left third, center, right third, upper/lower)—NEVER lazily default to dead-center! Predict what caught the photographer's eye (gazebo/pendopo, house, roof, doorway, person, pet, vehicle, bench, flower, landmark, café, reflection) OVER empty gaps. NEVER slice a hero at the edge; frame cleanly on RULE_OF_THIRDS (0.33/0.67) or CENTER_DOMINANT (0.50,0.50). Never force Golden Ratio. " +
+            "1)TAP_LABEL_STRICT & FULL_FRAME_HERO: If USER_TAP is given, name subjects[0] as the EXACT physical object directly under the tap point (e.g., tissue box, mug, flower) — NEVER substitute an adjacent jar/object!  Scan the ENTIRE frame (left third, center, right third, upper/lower)—NEVER lazily default to dead-center! Predict what caught the photographer's eye (gazebo/pendopo, house, roof, doorway, person, pet, vehicle, bench, flower, landmark, café, reflection) OVER empty gaps. NEVER slice a hero at the edge; frame cleanly on RULE_OF_THIRDS (0.33/0.67) or CENTER_DOMINANT (0.50,0.50). Never force Golden Ratio. " +
             "2)TANGIBLE_SUBJECT_FIRST (NO EMPTY SKY): NEVER pick plain sky/ordinary clouds when physical objects exist. Place horizon/treeline at y=0.35..0.52. " +
             "3)DUAL_TRACK_HIDDEN_GEM (PHOTOGRAPHER'S EYE): Return 2 distinct subjects in subjects[] whenever possible: subjects[0] (isHiddenGem=false) = the obvious Main Hero the user expects; subjects[1] (isHiddenGem=true, center >=16% away from subjects[0]) = an OUT-OF-THE-BOX Hidden Gem angle humans usually miss (natural frame-in-frame through leaves/arch, light-and-shadow geometry, 48-75mm micro-detail isolation, reflection, or unexpected foreground-background layering) with a crisp 2-4 word hiddenGemHook! " +
             "4)PRO_BRAIN: Dual-layer foreground+landmark (1.8-3.2x); natural frame-in-frame. Zoom>=1.25x always (never 1.0x). angleTip: 1 crisp move + clutter removed. Return 2-3 varied angles per subject. " +
@@ -864,7 +864,7 @@ object VisionAdvisorClient {
                          else "${gemMm}mm detail isolation for an out-of-the-box perspective.",
             sceneCategory = SceneCategory.OBJECT,
             isHiddenGem = true,
-            hiddenGemHook = if (isIndonesian) "Detail & Cahaya ${gemMm}mm" else "${gemMm}mm Detail & Light"
+            hiddenGemHook = if (isIndonesian) "Detail & Cahaya" else "Detail & Light"
         )
         return result.copy(subjects = result.subjects + gemSubject)
     }
@@ -1810,10 +1810,6 @@ object VisionAdvisorClient {
             }
         } else if (subjectNames.size >= 2 && (sceneCategory == SceneCategory.OBJECT || sceneCategory == SceneCategory.COMBINED) && !hasPersonInScenic) {
             val isNaturalFrameScene = hasNaturalFrameCue && sceneCategory == SceneCategory.COMBINED
-            val groupLabel = when {
-                isNaturalFrameScene -> if (isIndonesian) "Bingkai Alami" else "Natural Frame"
-                else -> if (isIndonesian) "Semua (${subjectNames.size} Objek)" else "All (${subjectNames.size} Objects)"
-            }
             val groupBox = when {
                 mlDetections.size >= 2 -> AiNormalizedBox(
                     top = (mlDetections.minOf { it.box.top } - 0.03f).coerceIn(0.04f, 0.85f),
@@ -1825,9 +1821,18 @@ object VisionAdvisorClient {
                 else -> AiNormalizedBox(0.20f, 0.12f, 0.80f, 0.88f)
             }
             val groupSpan = max(groupBox.width, groupBox.height)
+            val isTrueWideGroup = !isNaturalFrameScene && groupSpan >= 0.48f
+            val groupLabel = when {
+                isNaturalFrameScene -> if (isIndonesian) "Bingkai Alami" else "Natural Frame"
+                isTrueWideGroup -> if (isIndonesian) "Semua (${subjectNames.size} Objek)" else "All (${subjectNames.size} Objects)"
+                else -> subjectNames.firstOrNull().orEmpty().ifBlank { if (isIndonesian) "Subjek Utama" else "Main Subject" }
+            }
             val groupZoom = snapToOpticalCrispStep(
-                if (isNaturalFrameScene) (0.58f / groupSpan.coerceAtLeast(0.22f)).coerceIn(1.8f, safeCeiling)
-                else (0.64f / groupSpan.coerceAtLeast(0.22f)).coerceIn(1.3f, safeCeiling),
+                when {
+                    isNaturalFrameScene -> (0.58f / groupSpan.coerceAtLeast(0.22f)).coerceIn(1.8f, safeCeiling)
+                    isTrueWideGroup -> (0.64f / groupSpan.coerceAtLeast(0.42f)).coerceIn(1.25f, min(safeCeiling, 2.0f))
+                    else -> (0.62f / groupSpan.coerceAtLeast(0.22f)).coerceIn(1.35f, safeCeiling)
+                },
                 safeCeiling
             )
             val gMm = (23f * groupZoom + 0.5f).toInt()

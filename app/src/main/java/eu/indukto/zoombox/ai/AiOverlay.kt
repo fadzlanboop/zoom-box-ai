@@ -1024,6 +1024,7 @@ fun AiViewfinderOverlay(
     onSwitchLens: (LensRole) -> Unit = {},
     onSwitchAlignSubject: (Int) -> Unit = {},
     onLockSubject: (Int) -> Unit = {},
+    nativeFocalMm: Float = 24f,
     onApplyEvNudge: (Float) -> Unit = {}
 ) {
     val animatedRollState = animateFloatAsState(
@@ -1052,6 +1053,13 @@ fun AiViewfinderOverlay(
     var secBoxScreenY = 0.5f
     var secAlignDist = 1f
     var hasSecondaryOnScreen = false
+    var secOffScreenCandidateIdx = -1
+    var secRawEdgeX = 0.5f
+    var secRawEdgeY = 0.5f
+    var isPrimaryOffScreen = false
+    var primaryRawEdgeX = 0.5f
+    var primaryRawEdgeY = 0.5f
+    var secCrosshairInsideBox = false
     if (aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null) {
         val subBox = result.activeAngle.box
         val desiredX = result.activeAngle.targetX.coerceIn(0.26f, 0.74f)
@@ -1111,42 +1119,72 @@ fun AiViewfinderOverlay(
         while (dyaw < -180f) dyaw += 360f
         val dpitch = (predPitch - basePitch).coerceIn(-65f, 65f)
 
-        // Exact Pinhole Perspective Projection (tan(theta)) calibrated for real 23mm 3:4 Samsung/Android lens:
-        // Portrait (0°/180°): HFOV ~60°, VFOV ~75° | Landscape (+90°/-90°): HFOV ~75°, VFOV ~60°.
-        // Eliminates linear-approximation drift near frame edges so off-center objects stay pinned 1:1!
+        // Exact Physical 3:4 Lens FOV Calibration (v4.3.1):
+        // Uses actual active lens 35mm-equivalent focal length (24-26mm main, 13mm ultrawide, 70mm tele)
+        // on 43.2666mm full-frame equivalent diagonal (3:4 portrait sensor = 25.96mm x 34.61mm).
         val alignBaseZoom = if (result.sourceMode == "YourFrame") result.previousZoom.coerceIn(1.0f, 5.0f) else 1.0f
-        val hFovDeg = ((if (isLandscape) 75f else 60f) / alignBaseZoom).coerceIn(10f, 94f)
-        val vFovDeg = ((if (isLandscape) 60f else 75f) / alignBaseZoom).coerceIn(10f, 94f)
+        val effectiveFocalEq = (nativeFocalMm.coerceIn(11f, 120f) * alignBaseZoom).coerceIn(11f, 240f)
+        val tanHalfPortH = (25.96f / (2f * effectiveFocalEq)).toDouble().coerceIn(0.09, 1.45)
+        val tanHalfPortV = (34.61f / (2f * effectiveFocalEq)).toDouble().coerceIn(0.12, 1.75)
+        val tanHalfH = if (isLandscape) tanHalfPortV else tanHalfPortH
+        val tanHalfV = if (isLandscape) tanHalfPortH else tanHalfPortV
+
         val avgPitchRad = Math.toRadians(((basePitch + predPitch) * 0.5f).coerceIn(-70f, 70f).toDouble())
         val effectiveDyaw = dyaw * cos(avgPitchRad).toFloat().coerceAtLeast(0.30f)
 
-        val tanHalfH = kotlin.math.tan(Math.toRadians((hFovDeg * 0.5f).toDouble()))
-        val tanHalfV = kotlin.math.tan(Math.toRadians((vFovDeg * 0.5f).toDouble()))
-        val subAngleX = kotlin.math.atan(subUserX0.toDouble() * 2.0 * tanHalfH)
-        val subAngleY = kotlin.math.atan(-subUserY0.toDouble() * 2.0 * tanHalfV)
-        val curAngleX = (subAngleX - Math.toRadians(effectiveDyaw.toDouble())).coerceIn(-1.25, 1.25)
-        val curAngleY = (subAngleY - Math.toRadians(dpitch.toDouble())).coerceIn(-1.25, 1.25)
+        val anchorRot = result.anchorRotation
+        val currentRot = levelState.rotationMatrix
 
-        // Master 120fps Game Gyro pinhole projection (anchorYaw/Pitch is NEVER reset!)
-        val gyroBoxUserX = (kotlin.math.tan(curAngleX) / (2.0 * tanHalfH)).toFloat().coerceIn(-0.62f, 0.62f)
-        val gyroBoxUserY = (-kotlin.math.tan(curAngleY) / (2.0 * tanHalfV)).toFloat().coerceIn(-0.62f, 0.62f)
+        // True 3D Rotation-Matrix Pinhole Ray Projection: R_t^T * R_0 * ray_cam0 (0.00% Euler/roll/pitch drift!)
+        fun projectPoint3D(rawNormX: Float, rawNormY: Float): Pair<Float, Float> {
+            val rawDx0 = rawNormX - 0.5f
+            val rawDy0 = rawNormY - 0.5f
+            if (anchorRot != null && currentRot != null) {
+                val rx0 = (rawDx0 * 2.0 * tanHalfPortH).toFloat()
+                val ry0 = (-rawDy0 * 2.0 * tanHalfPortV).toFloat()
+                val rz0 = -1f
+                val invLen = 1f / kotlin.math.sqrt(rx0 * rx0 + ry0 * ry0 + rz0 * rz0).coerceAtLeast(0.001f)
+                val (wx, wy, wz) = anchorRot.mulVec(rx0 * invLen, ry0 * invLen, rz0 * invLen)
+                val (cx, cy, cz) = currentRot.mulTransposeVec(wx, wy, wz)
+                val depth = (-cz).coerceAtLeast(0.08f)
+                val projRawDx = ((cx / depth) / (2.0 * tanHalfPortH)).toFloat().coerceIn(-0.95f, 0.95f)
+                val projRawDy = (-(cy / depth) / (2.0 * tanHalfPortV)).toFloat().coerceIn(-0.95f, 0.95f)
+                return toUserUpright(projRawDx, projRawDy)
+            }
+            val (uX0, uY0) = toUserUpright(rawDx0, rawDy0)
+            val angX = kotlin.math.atan(uX0.toDouble() * 2.0 * tanHalfH)
+            val angY = kotlin.math.atan(-uY0.toDouble() * 2.0 * tanHalfV)
+            val curX = (angX - Math.toRadians(effectiveDyaw.toDouble())).coerceIn(-1.25, 1.25)
+            val curY = (angY - Math.toRadians(dpitch.toDouble())).coerceIn(-1.25, 1.25)
+            return Pair(
+                (kotlin.math.tan(curX) / (2.0 * tanHalfH)).toFloat().coerceIn(-0.95f, 0.95f),
+                (-kotlin.math.tan(curY) / (2.0 * tanHalfV)).toFloat().coerceIn(-0.95f, 0.95f)
+            )
+        }
 
-        // Velocity-Gated Zero-Lag Complementary Visual Residual Fusion:
-        // ONLY accepts visual updates when hand rotation is nearly steady (< 8°/s), preventing
-        // 90ms-delayed visual frames from injecting backward lag ("menjauh-menjauh") during panning/tilting!
+        val (gyroBoxUserX, gyroBoxUserY) = if (isOpenScenicBox) {
+            val (uX0, uY0) = Pair(subUserX0, subUserY0)
+            val (adjRawX, adjRawY) = fromUserUpright(uX0, uY0)
+            projectPoint3D(0.5f + adjRawX, 0.5f + adjRawY)
+        } else {
+            projectPoint3D(rawSubX, rawSubY)
+        }
+
+        // Upgraded Visual-Inertial Parallax Fusion (v4.3.1):
+        // Handles close-range tabletop hand translation (where pure gyro dyaw=0 yet object shifts)
+        // with wide ±28% parallax range, fast 1-frame lock convergence, and whip-pan decay protection.
         val visResidualState = remember(aiState.stage, result.selectedSubjectIndex, result.selectedAngleIndex, snapDeg) {
             floatArrayOf(0f, 0f, 0f, -1f, -1f) // [resX, resY, confirmStreak, lastSeenTx, lastSeenTy]
         }
         val angularSpeedDegPerSec = hypot(levelState.yawRateDegPerSec, levelState.pitchRateDegPerSec)
-        if (angularSpeedDegPerSec > 10f) {
-            // While actively panning/tilting, gently bleed any stale visual residual back toward pure gyro
-            visResidualState[0] *= 0.94f
-            visResidualState[1] *= 0.94f
+        if (angularSpeedDegPerSec > 45f) {
+            visResidualState[0] *= 0.92f
+            visResidualState[1] *= 0.92f
             visResidualState[2] = 0f
         }
         val tx = aiState.trackedCenterX
         val ty = aiState.trackedCenterY
-        if (!isOpenScenicBox && angularSpeedDegPerSec <= 8.0f && tx != null && ty != null &&
+        if (!isOpenScenicBox && angularSpeedDegPerSec <= 22.0f && tx != null && ty != null &&
             (abs(tx - visResidualState[3]) > 0.0005f || abs(ty - visResidualState[4]) > 0.0005f)
         ) {
             visResidualState[3] = tx
@@ -1155,20 +1193,20 @@ fun AiViewfinderOverlay(
             val innovX = visUserX - (gyroBoxUserX + visResidualState[0])
             val innovY = visUserY - (gyroBoxUserY + visResidualState[1])
             val innovDist = hypot(innovX, innovY)
-            if (innovDist <= 0.085f) {
+            if (innovDist <= 0.22f) {
                 visResidualState[2] = (visResidualState[2] + 1f).coerceAtMost(10f)
-                if (visResidualState[2] >= 3f) {
-                    visResidualState[0] = (visResidualState[0] + innovX * 0.12f).coerceIn(-0.09f, 0.09f)
-                    visResidualState[1] = (visResidualState[1] + innovY * 0.12f).coerceIn(-0.09f, 0.09f)
+                if (visResidualState[2] >= 1f) {
+                    val gain = if (innovDist > 0.09f) 0.34f else 0.24f
+                    visResidualState[0] = (visResidualState[0] + innovX * gain).coerceIn(-0.28f, 0.28f)
+                    visResidualState[1] = (visResidualState[1] + innovY * gain).coerceIn(-0.28f, 0.28f)
                 }
             } else {
-                // Outlier (reflection/neighboring edge false match): reject completely and reset streak!
                 visResidualState[2] = 0f
             }
         }
 
-        val boxUserX = (gyroBoxUserX + visResidualState[0]).coerceIn(-0.62f, 0.62f)
-        val boxUserY = (gyroBoxUserY + visResidualState[1]).coerceIn(-0.62f, 0.62f)
+        val boxUserX = (gyroBoxUserX + visResidualState[0]).coerceIn(-0.85f, 0.85f)
+        val boxUserY = (gyroBoxUserY + visResidualState[1]).coerceIn(-0.85f, 0.85f)
 
         // Signed alignment error from fixed '+' crosshair to the moving yellow object box
         userAlignX = (boxUserX - desiredUserX).coerceIn(-0.92f, 0.92f)
@@ -1176,14 +1214,18 @@ fun AiViewfinderOverlay(
         alignDist = hypot(userAlignX, userAlignY)
 
         val (rawBoxDx, rawBoxDy) = fromUserUpright(boxUserX, boxUserY)
-        boxScreenX = (0.5f + rawBoxDx).coerceIn(0.06f, 0.94f)
-        boxScreenY = (0.5f + rawBoxDy).coerceIn(0.08f, 0.92f)
+        primaryRawEdgeX = 0.5f + rawBoxDx
+        primaryRawEdgeY = 0.5f + rawBoxDy
+        isPrimaryOffScreen = primaryRawEdgeX !in 0.04f..0.96f || primaryRawEdgeY !in 0.06f..0.94f
+        boxScreenX = primaryRawEdgeX.coerceIn(0.06f, 0.94f)
+        boxScreenY = primaryRawEdgeY.coerceIn(0.08f, 0.90f)
         targetScreenX = desiredX
         targetScreenY = desiredY
 
-        // Dual-Target World-Locked Projection (v4.2.1):
-        // Simultaneously project Box #2 (Hidden Gem / Out-of-the-Box alternative) with the exact same
-        // 120Hz pinhole tan() math so users can aim '+' into EITHER Main Hero OR Hidden Gem!
+        // Dual-Target World-Locked 3D Projection + Shared Parallax (v4.3.2):
+        // Projects Box #2 (Hidden Gem) with the exact same 3D Rotation-Matrix + 70% tabletop parallax,
+        // aligns Box #2 lock directly against the VISIBLE '+' crosshair (desiredUserX, desiredUserY),
+        // and never collides with Yellow Box #1 when Box #1 goes off-screen!
         if (result.subjects.size > 1) {
             val activeIdx = result.selectedSubjectIndex.coerceIn(0, result.subjects.lastIndex)
             val gemCandidateIdx = result.subjects.indices.firstOrNull { it != activeIdx && result.subjects[it].isHiddenGem }
@@ -1193,29 +1235,30 @@ fun AiViewfinderOverlay(
                 val secSub = result.subjects[gemCandidateIdx]
                 val secAngle = secSub.angles.firstOrNull()
                 val secRawBox = secAngle?.box ?: secSub.box
-                val (secUserX0, secUserY0) = toUserUpright(
-                    secRawBox.centerX.coerceIn(0.08f, 0.92f) - 0.5f,
-                    secRawBox.centerY.coerceIn(0.08f, 0.92f) - 0.5f
+                val (secGyroX, secGyroY) = projectPoint3D(
+                    secRawBox.centerX.coerceIn(0.06f, 0.94f),
+                    secRawBox.centerY.coerceIn(0.06f, 0.94f)
                 )
-                val secAngX = kotlin.math.atan(secUserX0.toDouble() * 2.0 * tanHalfH)
-                val secAngY = kotlin.math.atan(-secUserY0.toDouble() * 2.0 * tanHalfV)
-                val secCurX = (secAngX - Math.toRadians(effectiveDyaw.toDouble())).coerceIn(-1.25, 1.25)
-                val secCurY = (secAngY - Math.toRadians(dpitch.toDouble())).coerceIn(-1.25, 1.25)
-                val secUserX = (kotlin.math.tan(secCurX) / (2.0 * tanHalfH)).toFloat().coerceIn(-0.62f, 0.62f)
-                val secUserY = (-kotlin.math.tan(secCurY) / (2.0 * tanHalfV)).toFloat().coerceIn(-0.62f, 0.62f)
+                val secUserX = (secGyroX + visResidualState[0] * 0.70f).coerceIn(-0.95f, 0.95f)
+                val secUserY = (secGyroY + visResidualState[1] * 0.70f).coerceIn(-0.95f, 0.95f)
                 val (rawSecDx, rawSecDy) = fromUserUpright(secUserX, secUserY)
                 val sx = 0.5f + rawSecDx
                 val sy = 0.5f + rawSecDy
-                val separation = hypot(sx - boxScreenX, sy - boxScreenY)
-                if (separation >= 0.14f && sx in 0.06f..0.94f && sy in 0.08f..0.92f) {
+                val separation = if (isPrimaryOffScreen) 1.0f else hypot(sx - boxScreenX, sy - boxScreenY)
+                if (separation >= 0.11f && sx in 0.05f..0.95f && sy in 0.08f..0.88f) {
                     secSubjectIdx = gemCandidateIdx
                     secBoxScreenX = sx.coerceIn(0.08f, 0.92f)
-                    secBoxScreenY = sy.coerceIn(0.10f, 0.90f)
-                    val secDesX = (secAngle?.targetX ?: 0.50f).coerceIn(0.26f, 0.74f)
-                    val secDesY = (secAngle?.targetY ?: 0.50f).coerceIn(0.28f, 0.70f)
-                    val (secDesUX, secDesUY) = toUserUpright(secDesX - 0.5f, secDesY - 0.5f)
-                    secAlignDist = hypot(secUserX - secDesUX, secUserY - secDesUY)
+                    secBoxScreenY = sy.coerceIn(0.12f, 0.84f)
+                    // Measure Box #2 alignment directly against the VISIBLE '+' crosshair on screen!
+                    secAlignDist = hypot(secUserX - desiredUserX, secUserY - desiredUserY)
+                    val secHalfW = ((secRawBox.width).coerceIn(0.12f, 0.30f) * 0.44f)
+                    val secHalfH = ((secRawBox.height).coerceIn(0.13f, 0.32f) * 0.44f)
+                    secCrosshairInsideBox = abs(secUserX - desiredUserX) <= secHalfW && abs(secUserY - desiredUserY) <= secHalfH
                     hasSecondaryOnScreen = true
+                } else if (sx !in 0.05f..0.95f || sy !in 0.08f..0.88f) {
+                    secOffScreenCandidateIdx = gemCandidateIdx
+                    secRawEdgeX = sx
+                    secRawEdgeY = sy
                 }
             }
         }
@@ -1228,7 +1271,7 @@ fun AiViewfinderOverlay(
     val isInsideTarget = aiState.stage == AiFlowStage.ALIGN_CAMERA && alignDist <= lockTolerance
     val isInsideSecondary = aiState.stage == AiFlowStage.ALIGN_CAMERA &&
         hasSecondaryOnScreen && secSubjectIdx >= 0 &&
-        secAlignDist <= (lockTolerance * 1.12f) && !isInsideTarget
+        (secAlignDist <= (lockTolerance * 1.35f) || secCrosshairInsideBox) && !isInsideTarget
     var hasLockedThisStage by remember(aiState.stage, result) { mutableStateOf(false) }
     LaunchedEffect(isInsideTarget, isInsideSecondary, secSubjectIdx, hasLockedThisStage, aiState.stage, levelState.hasSensor) {
         if (aiState.stage == AiFlowStage.ALIGN_CAMERA && !hasLockedThisStage) {
@@ -1301,7 +1344,7 @@ fun AiViewfinderOverlay(
             exit = fadeOut(tween(180)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 12.dp, start = 14.dp, end = 14.dp)
+                .padding(top = if (aiState.stage == AiFlowStage.LOCKED) 66.dp else 80.dp, start = 14.dp, end = 14.dp)
         ) {
             coachText?.let { msg ->
                 Row(
@@ -1776,7 +1819,7 @@ fun AiViewfinderOverlay(
                         CompositionRule.COMBINED_THIRDS_HORIZON -> {
                             if (p < -24f && p > -72f) {
                                 val deg = abs(p).roundToInt()
-                                (if (isIndonesian) "Tegakkan HP sejajar subjek (miring ${deg}° ke bawah)" else "Hold phone upright at subject level (${deg}° tilt down)") to AccentYellow
+                                (if (isIndonesian) "Tegakkan HP (miring ${deg}°)" else "Hold upright (${deg}° tilt)") to AccentYellow
                             } else if (abs(p) <= 18f && isLevel) {
                                 (if (isIndonesian) "Posisi HP tegak & lurus ✓" else "Phone upright & level ✓") to LevelGreen
                             } else null
@@ -2011,22 +2054,22 @@ fun AiViewfinderOverlay(
             // Silky critically-damped spring (high stiffness + 0.94 damping = 60/120fps buttery glide, zero bounce)
             val animBoxXState = animateFloatAsState(
                 targetValue = boxScreenX,
-                animationSpec = spring(stiffness = 520f, dampingRatio = 0.96f),
+                animationSpec = spring(stiffness = 2600f, dampingRatio = 1.0f),
                 label = "align_box_x"
             )
             val animBoxYState = animateFloatAsState(
                 targetValue = boxScreenY,
-                animationSpec = spring(stiffness = 520f, dampingRatio = 0.96f),
+                animationSpec = spring(stiffness = 2600f, dampingRatio = 1.0f),
                 label = "align_box_y"
             )
             val animSecXState = animateFloatAsState(
                 targetValue = secBoxScreenX,
-                animationSpec = spring(stiffness = 460f, dampingRatio = 0.95f),
+                animationSpec = spring(stiffness = 2400f, dampingRatio = 1.0f),
                 label = "align_sec_box_x"
             )
             val animSecYState = animateFloatAsState(
                 targetValue = secBoxScreenY,
-                animationSpec = spring(stiffness = 460f, dampingRatio = 0.95f),
+                animationSpec = spring(stiffness = 2400f, dampingRatio = 1.0f),
                 label = "align_sec_box_y"
             )
             // Dynamically size the yellow frame to fit the actual detected subject box snugly
@@ -2068,6 +2111,8 @@ fun AiViewfinderOverlay(
                     val topLeft = Offset(boxCx - halfW, boxCy - halfH)
                     val boxSize = Size(boxW, boxH)
 
+                    // Only draw Yellow Box #1 when on-screen; when off-screen, an Amber Edge Pill guides the user cleanly without colliding with Box #2!
+                    if (!isPrimaryOffScreen) {
                     // Dashed golden guide line connecting AI composition target '+' to the subject frame center
                     if (!isInsideTarget) {
                         drawLine(
@@ -2113,6 +2158,7 @@ fun AiViewfinderOverlay(
                         cornerRadius = CornerRadius(cornerPx, cornerPx),
                         style = Stroke(width = if (isInsideTarget) 4.4.dp.toPx() else 3.8.dp.toPx())
                     )
+                    }
 
                     // Secondary Dual-Tracking Box #2 (Translucent Cyan Hidden Gem / Out-of-the-Box angle)
                     if (hasSecondaryOnScreen && secSubjectIdx >= 0) {
@@ -2154,15 +2200,13 @@ fun AiViewfinderOverlay(
                     drawLine(crossCol, Offset(tx, ty - crossLen), Offset(tx, ty + crossLen), 2.5.dp.toPx(), StrokeCap.Round)
                 }
 
-                // Compact subject caption pill anchored smoothly below the moving yellow frame
-                val labelText = result?.let {
-                    val mm = (23f * it.suggestedZoom + 0.5f).toInt().coerceAtLeast(23)
-                    "${it.subject} • ${mm}mm"
-                }.orEmpty()
-                if (labelText.isNotBlank()) {
-                    val rawCenterYFrac = animBoxYState.value.coerceIn(boxHFrac * 0.5f + 0.14f, 1f - boxHFrac * 0.5f - 0.06f)
-                    val rawCenterXFrac = animBoxXState.value.coerceIn(0.24f, 0.76f)
-                    val labelYFrac = (rawCenterYFrac + boxHFrac * 0.5f + 0.025f).coerceAtMost(0.92f)
+                // Compact subject caption pill anchored smoothly below the moving yellow frame (focal length NEVER cut off)
+                val primarySubName = result?.subject.orEmpty()
+                val primaryMm = result?.let { (nativeFocalMm * it.suggestedZoom + 0.5f).toInt().coerceAtLeast(nativeFocalMm.toInt()) } ?: 24
+                if (primarySubName.isNotBlank() && !isPrimaryOffScreen) {
+                    val rawCenterYFrac = animBoxYState.value.coerceIn(boxHFrac * 0.5f + 0.16f, 1f - boxHFrac * 0.5f - 0.16f)
+                    val rawCenterXFrac = animBoxXState.value.coerceIn(0.28f, 0.72f)
+                    val labelYFrac = (rawCenterYFrac + boxHFrac * 0.5f + 0.018f).coerceAtMost(0.79f)
                     val labelRot by animateFloatAsState(
                         targetValue = -levelState.orientationSnapDeg.toFloat(),
                         animationSpec = spring(stiffness = 220f, dampingRatio = 0.85f),
@@ -2171,65 +2215,157 @@ fun AiViewfinderOverlay(
                     Box(
                         modifier = Modifier
                             .offset(
-                                x = containerW * (rawCenterXFrac - 0.24f),
+                                x = containerW * (rawCenterXFrac - 0.28f),
                                 y = containerH * labelYFrac
                             )
-                            .width(containerW * 0.48f)
+                            .width(containerW * 0.56f)
                             .graphicsLayer { rotationZ = labelRot },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = labelText,
-                            color = if (isInsideTarget) LevelGreen else AccentYellow,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Color.Black.copy(alpha = 0.58f))
-                                .padding(horizontal = 9.dp, vertical = 3.dp)
+                                .background(Color.Black.copy(alpha = 0.64f))
+                                .padding(horizontal = 9.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = primarySubName,
+                                color = if (isInsideTarget) LevelGreen else AccentYellow,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Text(
+                                text = " • ${primaryMm}mm",
+                                color = Color.White.copy(alpha = 0.92f),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                if (primarySubName.isNotBlank() && isPrimaryOffScreen) {
+                    val pArrow = when {
+                        primaryRawEdgeX < 0.04f -> "← "
+                        primaryRawEdgeX > 0.96f -> " →"
+                        primaryRawEdgeY < 0.06f -> "↑ "
+                        else -> "↓ "
+                    }
+                    val pAlign = when {
+                        primaryRawEdgeX < 0.04f -> Alignment.CenterStart
+                        primaryRawEdgeX > 0.96f -> Alignment.CenterEnd
+                        primaryRawEdgeY < 0.06f -> Alignment.TopCenter
+                        else -> Alignment.BottomCenter
+                    }
+                    val pShort = primarySubName.take(15)
+                    val pLabel = if (pArrow == " →") "$pShort$pArrow" else "$pArrow$pShort"
+                    Box(
+                        modifier = Modifier
+                            .align(pAlign)
+                            .padding(horizontal = 8.dp, vertical = 126.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xD21A1404))
+                            .border(1.dp, AccentYellow.copy(alpha = 0.80f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = pLabel,
+                            color = AccentYellow,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
                     }
                 }
 
-                // Tappable '✨ Hidden Gem' mini pill anchored below Box #2 (1-tap switches active target)
+                // Tappable '✨ Hidden Gem' mini pill anchored below Box #2 (clamped above bottom chips)
                 if (hasSecondaryOnScreen && secSubjectIdx >= 0) {
                     val secSub = result?.subjects?.getOrNull(secSubjectIdx)
                     if (secSub != null) {
                         val secZoom = secSub.angles.firstOrNull()?.zoom ?: 2.0f
-                        val secMm = (23f * secZoom + 0.5f).toInt().coerceAtLeast(28)
+                        val secMm = (nativeFocalMm * secZoom + 0.5f).toInt().coerceAtLeast(28)
                         val secHFrac = (secSub.angles.firstOrNull()?.box?.height ?: secSub.box.height).coerceIn(0.13f, 0.32f)
-                        val secCxFrac = animSecXState.value.coerceIn(0.22f, 0.78f)
-                        val secCyFrac = animSecYState.value.coerceIn(secHFrac * 0.5f + 0.14f, 1f - secHFrac * 0.5f - 0.08f)
-                        val secLabelY = (secCyFrac + secHFrac * 0.5f + 0.02f).coerceAtMost(0.88f)
-                        val secTitle = if (secSub.isHiddenGem) {
-                            "✨ ${secSub.hiddenGemHook.ifBlank { secSub.name }} • ${secMm}mm"
-                        } else {
-                            "${secSub.name} • ${secMm}mm"
-                        }
+                        val secCxFrac = animSecXState.value.coerceIn(0.26f, 0.74f)
+                        val secCyFrac = animSecYState.value.coerceIn(secHFrac * 0.5f + 0.16f, 1f - secHFrac * 0.5f - 0.18f)
+                        val secLabelY = (secCyFrac + secHFrac * 0.5f + 0.016f).coerceAtMost(0.76f)
+                        val rawSecName = if (secSub.isHiddenGem) "✨ ${secSub.hiddenGemHook.ifBlank { secSub.name }}" else secSub.name
+                        val secName = rawSecName.replace(Regex("\\s*\\d+mm\\b", RegexOption.IGNORE_CASE), "").trim()
                         Box(
                             modifier = Modifier
                                 .offset(
-                                    x = containerW * (secCxFrac - 0.22f),
+                                    x = containerW * (secCxFrac - 0.26f),
                                     y = containerH * secLabelY
                                 )
-                                .width(containerW * 0.44f),
+                                .width(containerW * 0.52f),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = secTitle,
-                                color = if (isInsideSecondary) LevelGreen else Color(0xFFBAE6FD),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xC80B1926))
-                                    .border(1.dp, (if (isInsideSecondary) LevelGreen else AccentCyan).copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                                    .background(Color(0xD20B1926))
+                                    .border(1.dp, (if (isInsideSecondary) LevelGreen else AccentCyan).copy(alpha = 0.78f), RoundedCornerShape(10.dp))
                                     .clickable { onSwitchAlignSubject(secSubjectIdx) }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = secName,
+                                    color = if (isInsideSecondary) LevelGreen else Color(0xFFBAE6FD),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Text(
+                                    text = " • ${secMm}mm",
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                } else if (secOffScreenCandidateIdx >= 0) {
+                    // Off-screen Cyan Edge Indicator Pill so Hidden Gem #2 never silently disappears!
+                    val offSub = result?.subjects?.getOrNull(secOffScreenCandidateIdx)
+                    if (offSub != null) {
+                        val arrow = when {
+                            secRawEdgeX < 0.05f -> "← "
+                            secRawEdgeX > 0.95f -> " →"
+                            secRawEdgeY < 0.08f -> "↑ "
+                            else -> "↓ "
+                        }
+                        val edgeAlign = when {
+                            secRawEdgeX < 0.05f -> Alignment.CenterStart
+                            secRawEdgeX > 0.95f -> Alignment.CenterEnd
+                            secRawEdgeY < 0.08f -> Alignment.TopCenter
+                            else -> Alignment.BottomCenter
+                        }
+                        val edgeName = offSub.hiddenGemHook.ifBlank { offSub.name }.take(16)
+                        val edgeLabel = if (arrow == " →") "✨ $edgeName$arrow" else "$arrow✨ $edgeName"
+                        Box(
+                            modifier = Modifier
+                                .align(edgeAlign)
+                                .padding(horizontal = 8.dp, vertical = 86.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xD20B1926))
+                                .border(1.dp, AccentCyan.copy(alpha = 0.78f), RoundedCornerShape(12.dp))
+                                .clickable { onSwitchAlignSubject(secOffScreenCandidateIdx) }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = edgeLabel,
+                                color = Color(0xFFBAE6FD),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
                             )
                         }
                     }
@@ -2350,44 +2486,7 @@ fun AiViewfinderOverlay(
                         }
                     }
 
-                    // Row 1 (aligned with AI Siap): Angle chips (scrollable)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        result.angles.forEachIndexed { idx, option ->
-                            val selected = idx == result.selectedAngleIndex
-                            val chipZoom = String.format(Locale.US, "%.1f×", option.zoom)
-                            val baseChip = if (option.label.endsWith("mm", ignoreCase = true)) option.label else "${option.label} $chipZoom"
-                            Box(
-                                modifier = Modifier
-                                    .height(34.dp)
-                                    .clip(RoundedCornerShape(17.dp))
-                                    .background(if (selected) Color.White else Color(0xCC16181E))
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (selected) Color.White else Color.White.copy(alpha = 0.22f),
-                                        shape = RoundedCornerShape(17.dp)
-                                    )
-                                    .clickable { onSelectAngle(idx) }
-                                    .padding(horizontal = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = baseChip,
-                                    color = if (selected) Color(0xFF16130A) else Color.White,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-
-                    // Row 2 (aligned flush with bottom dock): Exit X + Zoom In More + 1-tap AI Pick Filter
+                    // Single sleek unified LOCKED action + angle row (minimalist Framed-style, zero 3-row clutter!)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2398,7 +2497,7 @@ fun AiViewfinderOverlay(
                         // Dismiss / Exit AI Compose button
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(30.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xCC16181E))
                                 .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
@@ -2409,8 +2508,36 @@ fun AiViewfinderOverlay(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Keluar AI Compose",
                                 tint = Color.White,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(14.dp)
                             )
+                        }
+
+                        // Compact Angle chips inline
+                        result.angles.forEachIndexed { idx, option ->
+                            val selected = idx == result.selectedAngleIndex
+                            val chipMm = (nativeFocalMm * option.zoom + 0.5f).toInt().coerceAtLeast(nativeFocalMm.toInt())
+                            Box(
+                                modifier = Modifier
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(if (selected) Color.White else Color(0xCC16181E))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (selected) Color.White else Color.White.copy(alpha = 0.22f),
+                                        shape = RoundedCornerShape(15.dp)
+                                    )
+                                    .clickable { onSelectAngle(idx) }
+                                    .padding(horizontal = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${chipMm}mm",
+                                    color = if (selected) Color(0xFF16130A) else Color.White,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
                         }
 
                         // 1-Tap AI Lens Suggestion Pill (0.5x Ultrawide or Optical Tele — only when real lens exists)

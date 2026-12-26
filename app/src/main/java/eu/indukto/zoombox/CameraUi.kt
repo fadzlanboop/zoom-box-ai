@@ -2994,6 +2994,7 @@ fun CameraActiveScreen(
                 val snapYaw = levelState.yawDegrees
                 val snapPitch = levelState.pitchDegrees
                 val snapOrient = levelState.orientationSnapDeg
+                val snapRot = levelState.rotationMatrix
                 val currentIntent = aiFramingState.intent
                 aiScope.launch {
                     val snap = snapshotProviderRef.value?.invoke() ?: run {
@@ -3102,12 +3103,14 @@ fun CameraActiveScreen(
                                     framing.copy(
                                         subjects = newSubs,
                                         anchorYaw = snapYaw,
-                                        anchorPitch = snapPitch
+                                        anchorPitch = snapPitch,
+                                        anchorRotation = snapRot
                                     )
                                 } else {
                                     framing.copy(
                                         anchorYaw = snapYaw,
-                                        anchorPitch = snapPitch
+                                        anchorPitch = snapPitch,
+                                        anchorRotation = snapRot
                                     )
                                 }
                                 // Open scenic scenes (SKY / LANDSCAPE without explicit user tap) have no discrete
@@ -3386,6 +3389,8 @@ fun CameraActiveScreen(
                 !isFrontCamera && selectedLensRole == LensRole.PRIMARY,
             tapToMeterEnabled = aiFramingState.stage != AiFlowStage.SELECT_SUBJECT &&
                 aiFramingState.stage != AiFlowStage.PICK_SUBJECT &&
+                aiFramingState.stage != AiFlowStage.ALIGN_CAMERA &&
+                aiFramingState.stage != AiFlowStage.SCANNING &&
                 aiFramingState.stage != AiFlowStage.DRAW_YOUR_FRAME &&
                 !showExpSlider && !showTempSlider && !showPresetPicker && selectedPhoto == null,
             evRangeLimit = hardwareProfile.evSliderRangeLimit,
@@ -3792,7 +3797,8 @@ fun CameraActiveScreen(
                     selectedSubjectIndex = safeSub,
                     selectedAngleIndex = 0,
                     anchorYaw = levelState.yawDegrees,
-                    anchorPitch = levelState.pitchDegrees
+                    anchorPitch = levelState.pitchDegrees,
+                    anchorRotation = levelState.rotationMatrix
                 )
                 applyAiRecommendation(updated)
             },
@@ -3821,6 +3827,7 @@ fun CameraActiveScreen(
                 )
                 applyAiRecommendation(updated)
             },
+            nativeFocalMm = nativeFocalForCrop ?: 24f,
             onApplyEvNudge = { delta ->
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 val curEv = viewModel.exposure.value
@@ -3897,6 +3904,7 @@ fun CameraActiveScreen(
                 val snapYaw = levelState.yawDegrees
                 val snapPitch = levelState.pitchDegrees
                 val snapOrient = levelState.orientationSnapDeg
+                val snapRot = levelState.rotationMatrix
                 aiScope.launch {
                     val snap = snapshotProviderRef.value?.invoke()
                     val customResult = VisionAdvisorClient.buildYourFrameResult(
@@ -3907,7 +3915,7 @@ fun CameraActiveScreen(
                         anchorPitch = snapPitch,
                         orientationSnapDeg = snapOrient,
                         isIndonesian = isId
-                    )
+                    ).copy(anchorRotation = snapRot)
                     if (snap != null) {
                         runCatching { subjectTracker.initialize(snap, customResult.box) }
                     }
