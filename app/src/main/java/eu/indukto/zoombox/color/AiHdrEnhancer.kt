@@ -21,7 +21,8 @@ import kotlin.math.roundToInt
  */
 object AiHdrEnhancer {
 
-    private const val MAX_UPSCALE_FACTOR = 4.0f
+    // v4.0.0: Never synthetically stretch/upscale native photos; only allow <=1.25x rescue on extreme tiny crops (<1200px)
+    private const val MAX_UPSCALE_FACTOR = 1.25f
 
     fun enhance(
         source: Bitmap,
@@ -41,15 +42,11 @@ object AiHdrEnhancer {
         }
 
         val srcMax = max(source.width, source.height)
-        val desiredScale = when {
-            zoomRatio >= 1.15f && srcMax < profile.targetZoomedEdge -> {
-                (profile.targetZoomedEdge.toFloat() / srcMax.toFloat()).coerceIn(1.0f, MAX_UPSCALE_FACTOR)
-            }
-            srcMax < 2200 -> {
-                val targetBase = min(2600, profile.maxUpscaleEdge).toFloat()
-                (targetBase / srcMax.toFloat()).coerceIn(1.0f, MAX_UPSCALE_FACTOR)
-            }
-            else -> 1.0f
+        // Keep 100% native optical pixels (no blurry fake upscaling). Only gentle <=1.25x rescue if tiny <1200px crop.
+        val desiredScale = if (zoomRatio >= 1.45f && srcMax < 1200) {
+            (profile.targetZoomedEdge.toFloat() / srcMax.toFloat()).coerceIn(1.0f, MAX_UPSCALE_FACTOR)
+        } else {
+            1.0f
         }
 
         // Step 1: True 4-tap Catmull-Rom Bicubic Super-Res Upscaling for zoomed crops
@@ -261,11 +258,12 @@ object AiHdrEnhancer {
                 val edgeDelta = yOrig - avgNbr
                 if (abs(edgeDelta) > noiseFloor) {
                     val softGate = ((abs(edgeDelta) - noiseFloor) / 0.055f).coerceIn(0f, 1f)
-                    val boost = (edgeDelta * sharpStrength * softGate).coerceIn(-0.22f, 0.22f)
+                    // Tight optical acutance clamp (±0.09) -> crisp natural edges with ZERO white ringing halos
+                    val boost = (edgeDelta * sharpStrength * softGate).coerceIn(-0.09f, 0.09f)
                     yTarget = (yTarget + boost).coerceIn(0f, 1f)
                 }
 
-                val ratio = if (yOrig > 0.004f) (yTarget / yOrig).coerceIn(0.65f, 1.98f) else 1f
+                val ratio = if (yOrig > 0.004f) (yTarget / yOrig).coerceIn(0.84f, 1.22f) else 1f
                 if (yOrig > 0.004f) {
                     r = (r * ratio).coerceIn(0f, 1f)
                     g = (g * ratio).coerceIn(0f, 1f)

@@ -15,6 +15,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -24,6 +25,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -53,6 +55,10 @@ import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -92,6 +98,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import eu.indukto.zoombox.AppLanguage
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
@@ -188,7 +196,8 @@ fun AiViewfinderControls(
 ) {
     val isActive = aiState.stage != AiFlowStage.IDLE
     val isPickMode = aiState.stage == AiFlowStage.PICK_SUBJECT
-    val isIndonesian = Locale.getDefault().language.let { it == "in" || it == "id" }
+    val overlayContext = LocalContext.current
+    val isIndonesian = remember(overlayContext) { AppLanguage.getCurrent(overlayContext) == AppLanguage.INDONESIAN }
 
     Column(
         modifier = modifier,
@@ -372,53 +381,103 @@ fun AiTopStatusBar(
     aiState: AiFramingUiState,
     levelState: LevelState,
     modifier: Modifier = Modifier,
-    onAlignedLock: () -> Unit = {}
+    onAlignedLock: () -> Unit = {},
+    onCycleIntent: () -> Unit = {},
+    onOpenInfo: () -> Unit = {},
+    onOpenSettings: () -> Unit = {}
 ) {
     val result = aiState.result
-    val isIndonesian = Locale.getDefault().language.let { it == "in" || it == "id" }
-    val bannerText: String? = when (aiState.stage) {
+    val ctx = LocalContext.current
+    val isIndonesian = eu.indukto.zoombox.AppLanguage.getCurrent(ctx) == eu.indukto.zoombox.AppLanguage.INDONESIAN
+    val bannerText: String = when (aiState.stage) {
         AiFlowStage.PICK_SUBJECT -> {
-            if (isIndonesian) "Ketuk objek di layar yang ingin difoto AI" else "Tap any subject on screen for AI"
+            if (isIndonesian) "Ketuk objek di layar" else "Tap any subject"
         }
-        // SCANNING renders its clean centered reference pill inside AiViewfinderOverlay (no duplicate!)
-        AiFlowStage.SCANNING -> null
+        AiFlowStage.DRAW_YOUR_FRAME -> {
+            if (isIndonesian) "Seret kotak di objek (Offline)" else "Drag box on subject (Offline)"
+        }
+        AiFlowStage.SCANNING -> {
+            if (isIndonesian) "Memindai komposisi..." else "Scanning composition..."
+        }
         AiFlowStage.SELECT_SUBJECT -> {
-            if (isIndonesian) "Ketuk objek yang ingin difoto" else "Tap the subject to frame"
+            if (isIndonesian) "Pilih objek target" else "Select target subject"
         }
-        // ALIGN_CAMERA renders its live directional + posture banner inside AiViewfinderOverlay
-        AiFlowStage.ALIGN_CAMERA -> null
+        AiFlowStage.ALIGN_CAMERA -> {
+            val modeTag = result?.sourceMode?.takeIf { it.isNotBlank() } ?: "AI"
+            if (isIndonesian) "Arahkan kamera • $modeTag" else "Align camera • $modeTag"
+        }
         AiFlowStage.LOCKED -> {
             if (result != null && aiState.showBoxOverlay) {
-                val ruleLabel = if (isIndonesian) result.rule.labelId else result.rule.labelEn
                 val zoomStr = String.format(Locale.US, "%.1f", result.suggestedZoom)
-                if (isIndonesian) "Pas! ${zoomStr}× • $ruleLabel" else "Locked! ${zoomStr}× • $ruleLabel"
-            } else null
+                val evBadge = aiState.autoEvApplied?.takeIf { abs(it) >= 0.2f }?.let { ev ->
+                    val sign = if (ev > 0f) "+" else ""
+                    " • ${sign}${String.format(Locale.US, "%.1f", ev)} EV"
+                } ?: ""
+                val steadyStr = if (aiState.autoShutterEnabled) {
+                    if (levelState.isHandSteady) (if (isIndonesian) " • Stabil" else " • Steady")
+                    else (if (isIndonesian) " • Tahan..." else " • Hold...")
+                } else ""
+                if (isIndonesian) "Pas ${zoomStr}×$evBadge$steadyStr" else "Locked ${zoomStr}×$evBadge$steadyStr"
+            } else {
+                if (isIndonesian) "Siap Jepret" else "Ready"
+            }
         }
-        else -> null
+        AiFlowStage.IDLE -> {
+            val poseName = AiPoseCatalog.presets.getOrNull(aiState.activePoseIndex)?.let {
+                if (isIndonesian) it.nameId else it.nameEn
+            }
+            when {
+                poseName != null -> "Pose • $poseName"
+                aiState.autoShutterEnabled -> if (isIndonesian) "Auto-Shutter Aktif" else "Auto-Shutter On"
+                else -> "TerasFrame"
+            }
+        }
     }
 
-    if (bannerText != null) {
+    val isActiveStage = aiState.stage != AiFlowStage.IDLE
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Left: Minimal Framed-style status pill
         Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp)
-                .adaptiveAiPill(active = aiState.stage == AiFlowStage.LOCKED, cornerRadius = 14.dp)
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    if (aiState.stage == AiFlowStage.LOCKED) AccentYellow.copy(alpha = 0.16f)
+                    else Color.White.copy(alpha = if (isActiveStage) 0.10f else 0.06f)
+                )
+                .border(
+                    width = 1.dp,
+                    color = if (aiState.stage == AiFlowStage.LOCKED) AccentYellow.copy(alpha = 0.55f)
+                    else Color.White.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                .padding(horizontal = 11.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val isLand = levelState.orientationSnapDeg == 90 || levelState.orientationSnapDeg == -90
-            Text(
-                text = if (isLand) "Ai • LAND" else "Ai",
-                color = AccentYellow,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.ExtraBold
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            aiState.stage == AiFlowStage.LOCKED -> Color(0xFF4ADE80)
+                            isActiveStage || aiState.activePoseIndex >= 0 -> AccentYellow
+                            else -> Color.White.copy(alpha = 0.45f)
+                        }
+                    )
             )
             Text(
                 text = bannerText,
-                color = Color.White,
+                color = if (aiState.stage == AiFlowStage.LOCKED) AccentYellow else Color.White.copy(alpha = 0.92f),
                 fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (isActiveStage) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -426,14 +485,315 @@ fun AiTopStatusBar(
             if (aiState.stage == AiFlowStage.ALIGN_CAMERA) {
                 Text(
                     text = stringResource(R.string.ai_btn_lock_now),
-                    color = AccentYellow,
-                    fontSize = 10.5.sp,
+                    color = Color.Black,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(AccentYellow.copy(alpha = 0.18f))
+                        .background(AccentYellow)
                         .clickable(onClick = onAlignedLock)
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+        }
+
+        // Right: Compact Intent toggle pill (moved cleanly out of viewfinder into black header)
+        val intentLabel = if (isIndonesian) aiState.intent.labelId else aiState.intent.labelEn
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (aiState.intent != AiCompositionIntent.AUTO) AccentYellow.copy(alpha = 0.20f)
+                    else Color.White.copy(alpha = 0.08f)
+                )
+                .border(
+                    width = 1.dp,
+                    color = if (aiState.intent != AiCompositionIntent.AUTO) AccentYellow.copy(alpha = 0.65f)
+                    else Color.White.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                .clickable(onClick = onCycleIntent)
+                .padding(horizontal = 9.dp, vertical = 5.dp)
+        ) {
+            Text(
+                text = intentLabel,
+                color = if (aiState.intent != AiCompositionIntent.AUTO) AccentYellow else Color.White.copy(alpha = 0.88f),
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        // Info button (compact monochrome circle)
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.08f))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                .clickable(onClick = onOpenInfo),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Info,
+                contentDescription = "AI Info",
+                tint = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(15.dp)
+            )
+        }
+
+        // Settings button (moved out of viewfinder top-right corner into clean black header)
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.08f))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                .clickable(onClick = onOpenSettings),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = "Settings",
+                tint = Color.White.copy(alpha = 0.90f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Clean Framed-style single-row AI Studio Strip placed in the black bottom deck
+ * (right above the auxiliary buttons) so the live camera viewfinder stays 100% uncluttered.
+ */
+@Composable
+fun AiBottomActionDeckStrip(
+    aiState: AiFramingUiState,
+    hasGhost: Boolean,
+    hasCapturedPhoto: Boolean,
+    onAnalyzeClick: () -> Unit,
+    onYourFrameClick: () -> Unit,
+    onPickSubjectClick: () -> Unit,
+    onPoseClick: () -> Unit,
+    onToggleAutoShutter: () -> Unit,
+    onGhostClick: () -> Unit,
+    onReviewClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ctx = LocalContext.current
+    val isIndonesian = eu.indukto.zoombox.AppLanguage.getCurrent(ctx) == eu.indukto.zoombox.AppLanguage.INDONESIAN
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // 1. Primary Auto Frame AI Pill
+        val aiActive = aiState.stage in setOf(AiFlowStage.SCANNING, AiFlowStage.SELECT_SUBJECT, AiFlowStage.ALIGN_CAMERA, AiFlowStage.LOCKED)
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (aiActive) AccentYellow else Color.White.copy(alpha = 0.12f))
+                .border(
+                    width = 1.dp,
+                    color = if (aiActive) AccentYellow else Color.White.copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(16.dp)
+                )
+                .clickable(onClick = onAnalyzeClick)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = "AI Frame",
+                tint = if (aiActive) Color.Black else AccentYellow,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = if (aiState.stage == AiFlowStage.SCANNING) {
+                    if (isIndonesian) "Memindai..." else "Scanning..."
+                } else {
+                    if (isIndonesian) "AI Frame" else "AI Frame"
+                },
+                color = if (aiActive) Color.Black else Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        // 2. Your Frame (100% Offline Drag Box)
+        val yourFrameActive = aiState.stage == AiFlowStage.DRAW_YOUR_FRAME
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (yourFrameActive) AccentYellow.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                .border(
+                    width = 1.dp,
+                    color = if (yourFrameActive) AccentYellow else Color.White.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(16.dp)
+                )
+                .clickable(onClick = onYourFrameClick)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CropFree,
+                contentDescription = "Your Frame",
+                tint = if (yourFrameActive) AccentYellow else Color.White.copy(alpha = 0.9f),
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = "Your Frame",
+                color = if (yourFrameActive) AccentYellow else Color.White.copy(alpha = 0.92f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        // 3. Tap-to-Pick Subject
+        val pickActive = aiState.stage == AiFlowStage.PICK_SUBJECT
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (pickActive) AccentYellow.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                .border(
+                    width = 1.dp,
+                    color = if (pickActive) AccentYellow else Color.White.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(16.dp)
+                )
+                .clickable(onClick = onPickSubjectClick)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CenterFocusStrong,
+                contentDescription = "Pick Subject",
+                tint = if (pickActive) AccentYellow else Color.White.copy(alpha = 0.9f),
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = if (isIndonesian) "Pilih" else "Pick",
+                color = if (pickActive) AccentYellow else Color.White.copy(alpha = 0.92f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        // 4. Live Pose Guides
+        val poseActive = aiState.activePoseIndex >= 0 || aiState.showPoseStrip
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (poseActive) AccentYellow.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                .border(
+                    width = 1.dp,
+                    color = if (poseActive) AccentYellow else Color.White.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(16.dp)
+                )
+                .clickable(onClick = onPoseClick)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AccessibilityNew,
+                contentDescription = "Pose",
+                tint = if (poseActive) AccentYellow else Color.White.copy(alpha = 0.9f),
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = "Pose",
+                color = if (poseActive) AccentYellow else Color.White.copy(alpha = 0.92f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        // 5. Smart Auto-Shutter
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (aiState.autoShutterEnabled) AccentYellow.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                .border(
+                    width = 1.dp,
+                    color = if (aiState.autoShutterEnabled) AccentYellow else Color.White.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(16.dp)
+                )
+                .clickable(onClick = onToggleAutoShutter)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Bolt,
+                contentDescription = "Auto-Shutter",
+                tint = if (aiState.autoShutterEnabled) AccentYellow else Color.White.copy(alpha = 0.9f),
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = if (isIndonesian) "Auto Jepret" else "Auto Shot",
+                color = if (aiState.autoShutterEnabled) AccentYellow else Color.White.copy(alpha = 0.92f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        // 6. Ghost Reference
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (hasGhost) AccentYellow.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                .border(
+                    width = 1.dp,
+                    color = if (hasGhost) AccentYellow else Color.White.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(16.dp)
+                )
+                .clickable(onClick = onGhostClick)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Image,
+                contentDescription = "Ghost",
+                tint = if (hasGhost) AccentYellow else Color.White.copy(alpha = 0.88f),
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = "Ghost",
+                color = if (hasGhost) AccentYellow else Color.White.copy(alpha = 0.90f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+
+        // 7. Post-capture Review
+        if (hasCapturedPhoto) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
+                    .clickable(onClick = onReviewClick)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Compare,
+                    contentDescription = "Review",
+                    tint = Color.White.copy(alpha = 0.88f),
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Review",
+                    color = Color.White.copy(alpha = 0.90f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
@@ -654,7 +1014,8 @@ fun AiViewfinderOverlay(
     onTapPickSubject: (Offset) -> Unit = {},
     onApplyAiFilter: (String) -> Unit = {},
     onUndoAiFilter: () -> Unit = {},
-    onZoomInMore: () -> Unit = {}
+    onZoomInMore: () -> Unit = {},
+    onYourFrameDrawn: (AiNormalizedBox) -> Unit = {}
 ) {
     val animatedRollState = animateFloatAsState(
         targetValue = levelState.rollDegrees,
@@ -671,10 +1032,10 @@ fun AiViewfinderOverlay(
     var userAlignX = 0f
     var userAlignY = 0f
     var alignDist = 1f
-    var liveAnchorYaw by remember(aiState.stage, result?.selectedSubjectIndex, result?.selectedAngleIndex) {
+    var liveAnchorYaw by remember(aiState.stage, result?.selectedSubjectIndex, result?.selectedAngleIndex, levelState.orientationSnapDeg) {
         mutableStateOf<Float?>(null)
     }
-    var liveAnchorPitch by remember(aiState.stage, result?.selectedSubjectIndex, result?.selectedAngleIndex) {
+    var liveAnchorPitch by remember(aiState.stage, result?.selectedSubjectIndex, result?.selectedAngleIndex, levelState.orientationSnapDeg) {
         mutableStateOf<Float?>(null)
     }
     if (aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null) {
@@ -692,8 +1053,8 @@ fun AiViewfinderOverlay(
         val desiredY = result.activeAngle.targetY.coerceIn(0.26f, 0.74f)
         val liveSubX = aiState.trackedCenterX ?: result.box.centerX
         val liveSubY = aiState.trackedCenterY ?: result.box.centerY
-        val sox = (liveSubX - desiredX) * 1.25f
-        val soy = (liveSubY - desiredY) * 1.25f
+        val sox = (liveSubX - desiredX) * 1.35f
+        val soy = (liveSubY - desiredY) * 1.35f
 
         val snapDeg = levelState.orientationSnapDeg
         val (initUserX, initUserY) = when (snapDeg) {
@@ -728,14 +1089,23 @@ fun AiViewfinderOverlay(
         alignDist = hypot(userAlignX, userAlignY)
     }
 
-    // Hold steady inside the target square for 420ms -> trigger "TING!" lock-on + Auto-Zoom
-    val isInsideTarget = aiState.stage == AiFlowStage.ALIGN_CAMERA && alignDist <= 0.16f
+    // Zoom-aware precision lock tolerance: hardware zoom magnifies any pre-zoom offset by suggestedZoom,
+    // so require tighter centering before auto-lock (never auto-lock prematurely while subject is off-center!)
+    val activeZoomForLock = (result?.suggestedZoom ?: 1.5f).coerceIn(1.25f, 3.2f)
+    val lockTolerance = (0.11f / activeZoomForLock).coerceIn(0.052f, 0.088f)
+    val isInsideTarget = aiState.stage == AiFlowStage.ALIGN_CAMERA && alignDist <= lockTolerance
     var hasLockedThisStage by remember(aiState.stage, result) { mutableStateOf(false) }
-    LaunchedEffect(isInsideTarget, hasLockedThisStage) {
-        if (isInsideTarget && !hasLockedThisStage) {
-            delay(320)
-            hasLockedThisStage = true
-            onAlignedLock()
+    LaunchedEffect(isInsideTarget, hasLockedThisStage, aiState.stage, levelState.hasSensor) {
+        if (aiState.stage == AiFlowStage.ALIGN_CAMERA && !hasLockedThisStage) {
+            if (isInsideTarget) {
+                delay(420)
+                hasLockedThisStage = true
+                onAlignedLock()
+            } else if (!levelState.hasSensor) {
+                delay(900)
+                hasLockedThisStage = true
+                onAlignedLock()
+            }
         }
     }
 
@@ -748,8 +1118,9 @@ fun AiViewfinderOverlay(
         // 00. Brief floating pop-up toast after AI lock auto-dismisses overlay & rainbow border
         AnimatedVisibility(
             visible = aiState.successToast != null && aiState.stage == AiFlowStage.IDLE,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(380, easing = SmoothMorphEasing)) +
+                slideInVertically(tween(420, easing = SmoothMorphEasing)) { -it / 4 },
+            exit = fadeOut(tween(300, easing = SmoothMorphEasing)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 56.dp, start = 16.dp, end = 16.dp)
@@ -797,7 +1168,13 @@ fun AiViewfinderOverlay(
         }
 
         // 0A. Reference-video SCANNING sparkle particle shimmer + centered status pill (00:00)
-        if (aiState.stage == AiFlowStage.SCANNING) {
+        AnimatedVisibility(
+            visible = aiState.stage == AiFlowStage.SCANNING,
+            enter = fadeIn(tween(420, easing = SmoothMorphEasing)),
+            exit = fadeOut(tween(340, easing = SmoothMorphEasing)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
             val infiniteTransition = rememberInfiniteTransition(label = "ai_scan_sparkles")
             val shimmerPhaseState = infiniteTransition.animateFloat(
                 initialValue = 0f,
@@ -862,22 +1239,24 @@ fun AiViewfinderOverlay(
                     fontWeight = FontWeight.SemiBold
                 )
             }
+            }
         }
 
         // 0B. Reference-video 3-phase LOCKED animation:
-        //   Phase 1 (0..680ms):    Glowing frame glides gently from full screen (1.0) onto the AI target/crop box
-        //   Phase 2 (680..1160ms): Calm iOS-style hold on the target crop box with dark outer mask so framing reads clearly
-        //   Phase 3 (1160..1880ms): Frame expands smoothly to full viewfinder (1.0) in sync with real hardware zoom-in
+        //   Reference-video (1000235068.mp4) 3-phase Bloom-Hold-Zoom LOCKED animation:
+        //   Phase 1 (0..620ms):     Glowing center circle (00:03) blooms outward into rounded-rect crop preview (00:04)
+        //   Phase 2 (620..1100ms):  Calm iOS hold on crop preview with 60% outer dim mask so cut-out clutter is unmistakable
+        //   Phase 3 (1100..1820ms): Frame smoothly expands to full viewfinder (1.0) in 1:1 sync with VSync hardware zoom-in (00:05)
         val frameApproachAnim = remember(aiState.stage, result) { Animatable(0f) }
         val zoomExpandAnim = remember(aiState.stage, result) { Animatable(0f) }
         LaunchedEffect(aiState.stage, result) {
             if (aiState.stage == AiFlowStage.LOCKED && result != null) {
                 frameApproachAnim.snapTo(0f)
                 zoomExpandAnim.snapTo(0f)
-                // Phase 1: Frame glides gently & hugs the AI recommended crop area (680ms, iOS fluid ease-out)
+                // Phase 1: Morph & bloom outward from the locked center orb into the AI crop rectangle (620ms, iOS fluid)
                 frameApproachAnim.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 680, easing = ExpoOutEasing)
+                    animationSpec = tween(durationMillis = 620, easing = SmoothMorphEasing)
                 )
                 // Phase 2: Calm hold on target crop preview so framing is clearly readable (480ms)
                 delay(480L)
@@ -891,30 +1270,45 @@ fun AiViewfinderOverlay(
         val lockedUiRevealed by remember(aiState.stage, result) {
             derivedStateOf { zoomExpandAnim.value >= 0.65f }
         }
-        if (aiState.stage == AiFlowStage.LOCKED && aiState.showBoxOverlay && result != null) {
-            val targetCropFrac = (1f / result.suggestedZoom.coerceIn(1.25f, 4.2f)).coerceIn(0.32f, 0.78f)
-            val subCx = (aiState.trackedCenterX ?: result.box.centerX).coerceIn(0.32f, 0.68f)
-            val subCy = (aiState.trackedCenterY ?: result.box.centerY).coerceIn(0.32f, 0.68f)
+        AnimatedVisibility(
+            visible = aiState.stage == AiFlowStage.LOCKED && aiState.showBoxOverlay && result != null,
+            enter = fadeIn(tween(260, easing = SmoothMorphEasing)),
+            exit = fadeOut(tween(420, easing = SmoothMorphEasing)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val lockedRes = result ?: return@AnimatedVisibility
+            val targetCropFrac = (1f / lockedRes.suggestedZoom.coerceIn(1.25f, 4.2f)).coerceIn(0.32f, 0.78f)
             val reusableHolePath = remember { Path() }
             // Read anim values strictly inside Canvas draw phase -> 0 Compose recompositions, pure 60/120fps GPU draw!
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val approachT = frameApproachAnim.value
+                val bloomT = frameApproachAnim.value
                 val expandT = zoomExpandAnim.value
-                val curFrac = if (expandT <= 0f) {
-                    1f - (1f - targetCropFrac) * approachT
+                val orbStartW = (44.dp.toPx() / size.width.coerceAtLeast(1f)).coerceIn(0.08f, 0.16f)
+                val orbStartH = (44.dp.toPx() / size.height.coerceAtLeast(1f)).coerceIn(0.06f, 0.14f)
+                val curFracW = if (expandT <= 0f) {
+                    orbStartW + (targetCropFrac - orbStartW) * bloomT
                 } else {
                     targetCropFrac + (1f - targetCropFrac) * expandT
                 }
-                val focusWeight = approachT * (1f - expandT) * 0.45f
-                val centerNormX = 0.5f + (subCx - 0.5f) * focusWeight
-                val centerNormY = 0.5f + (subCy - 0.5f) * focusWeight
-                val dimAlpha = (0.60f * approachT * (1f - expandT)).coerceIn(0f, 0.60f)
+                val curFracH = if (expandT <= 0f) {
+                    orbStartH + (targetCropFrac - orbStartH) * bloomT
+                } else {
+                    targetCropFrac + (1f - targetCropFrac) * expandT
+                }
+                val dimAlpha = if (expandT <= 0f) {
+                    (0.58f * (0.45f + 0.55f * bloomT)).coerceIn(0f, 0.60f)
+                } else {
+                    (0.58f * (1f - expandT)).coerceIn(0f, 0.60f)
+                }
 
-                val fw = size.width * curFrac
-                val fh = size.height * curFrac
-                val fl = (size.width * centerNormX - fw * 0.5f).coerceIn(0f, (size.width - fw).coerceAtLeast(0f))
-                val ft = (size.height * centerNormY - fh * 0.5f).coerceIn(0f, (size.height - fh).coerceAtLeast(0f))
-                val corner = (22.dp.toPx() * (0.85f + 0.15f * approachT * (1f - expandT)))
+                val fw = size.width * curFracW
+                val fh = size.height * curFracH
+                val fl = ((size.width - fw) * 0.5f).coerceAtLeast(0f)
+                val ft = ((size.height - fh) * 0.5f).coerceAtLeast(0f)
+                // Morph smoothly from a perfect circle (orb at 00:03) to 24dp rounded-rect (00:04) to 18dp edge glow (00:05)
+                val circleR = minOf(fw, fh) * 0.5f
+                val rectR = 24.dp.toPx() * (1f - expandT * 0.25f)
+                val corner = circleR + (rectR - circleR) * bloomT
 
                 if (dimAlpha > 0.01f) {
                     reusableHolePath.reset()
@@ -1013,19 +1407,37 @@ fun AiViewfinderOverlay(
                 if (!levelState.hasSensor) {
                     stringResource(R.string.ai_stage_align_no_sensor)
                 } else if (isInsideTarget) {
-                    if (isIndonesian) "Pas! Mengunci & Auto-Zoom..." else "Locked! Auto-zooming..."
+                    if (isIndonesian) "Pas di tengah — menyusun bingkai..." else "Centered — framing up..."
                 } else {
-                    if (isIndonesian) "Arahkan ke lingkaran berwarna$suffix" else "Aim at the colored ring$suffix"
+                    val dirCue = if (abs(userAlignX) >= abs(userAlignY)) {
+                        when {
+                            userAlignX > 0.08f -> if (isIndonesian) "Geser HP ke kanan" else "Move your phone right"
+                            userAlignX < -0.08f -> if (isIndonesian) "Geser HP ke kiri" else "Move your phone left"
+                            else -> if (isIndonesian) "Arahkan ke lingkaran berwarna" else "Aim at the colored ring"
+                        }
+                    } else {
+                        when {
+                            userAlignY < -0.08f -> if (isIndonesian) "Arahkan sedikit ke atas" else "Tilt your phone up"
+                            userAlignY > 0.08f -> if (isIndonesian) "Arahkan sedikit ke bawah" else "Tilt your phone down"
+                            else -> if (isIndonesian) "Arahkan ke lingkaran berwarna" else "Aim at the colored ring"
+                        }
+                    }
+                    "$dirCue$suffix"
                 }
             }
             AiFlowStage.LOCKED -> null
             else -> null
         }
 
-        if (bannerText != null && aiState.stage == AiFlowStage.ALIGN_CAMERA) {
+        AnimatedVisibility(
+            visible = bannerText != null && aiState.stage == AiFlowStage.ALIGN_CAMERA,
+            enter = fadeIn(tween(360, easing = SmoothMorphEasing)) +
+                slideInVertically(tween(400, easing = SmoothMorphEasing)) { -it / 4 },
+            exit = fadeOut(tween(240, easing = SmoothMorphEasing)),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
             Row(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
                     .padding(top = 12.dp, start = 12.dp, end = 48.dp)
                     .fillMaxWidth()
                     .adaptiveAiPill(active = aiState.stage == AiFlowStage.LOCKED, cornerRadius = 14.dp)
@@ -1080,7 +1492,7 @@ fun AiViewfinderOverlay(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = bannerText,
+                        text = bannerText.orEmpty(),
                         color = Color.White,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -1129,6 +1541,76 @@ fun AiViewfinderOverlay(
                         }
                     }
             )
+        }
+
+        // 2b-bis. YOUR FRAME (100% Offline Custom Drag-to-Draw ROI Box — Framed style)
+        if (aiState.stage == AiFlowStage.DRAW_YOUR_FRAME) {
+            var dragStart by remember { mutableStateOf<Offset?>(null) }
+            var dragEnd by remember { mutableStateOf<Offset?>(null) }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = { start ->
+                                dragStart = start
+                                dragEnd = start
+                            },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                dragEnd = change.position
+                            },
+                            onDragCancel = {
+                                dragStart = null
+                                dragEnd = null
+                            },
+                            onDragEnd = {
+                                val s = dragStart
+                                val e = dragEnd
+                                val wPx = size.width.coerceAtLeast(1).toFloat()
+                                val hPx = size.height.coerceAtLeast(1).toFloat()
+                                if (s != null && e != null) {
+                                    val l = (minOf(s.x, e.x) / wPx).coerceIn(0.02f, 0.94f)
+                                    val r = (maxOf(s.x, e.x) / wPx).coerceIn(l + 0.05f, 0.98f)
+                                    val t = (minOf(s.y, e.y) / hPx).coerceIn(0.02f, 0.94f)
+                                    val b = (maxOf(s.y, e.y) / hPx).coerceIn(t + 0.05f, 0.98f)
+                                    if ((r - l) >= 0.06f && (b - t) >= 0.06f) {
+                                        onYourFrameDrawn(AiNormalizedBox(top = t, left = l, bottom = b, right = r).clamped())
+                                    }
+                                }
+                                dragStart = null
+                                dragEnd = null
+                            }
+                        )
+                    }
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val s = dragStart
+                    val e = dragEnd
+                    if (s != null && e != null) {
+                        val left = minOf(s.x, e.x).coerceIn(0f, size.width)
+                        val top = minOf(s.y, e.y).coerceIn(0f, size.height)
+                        val rw = kotlin.math.abs(e.x - s.x).coerceAtLeast(12f)
+                        val rh = kotlin.math.abs(e.y - s.y).coerceAtLeast(12f)
+                        drawRoundRect(
+                            color = AccentYellow.copy(alpha = 0.14f),
+                            topLeft = Offset(left, top),
+                            size = Size(rw, rh),
+                            cornerRadius = CornerRadius(12.dp.toPx())
+                        )
+                        drawRoundRect(
+                            color = AccentYellow,
+                            topLeft = Offset(left, top),
+                            size = Size(rw, rh),
+                            cornerRadius = CornerRadius(12.dp.toPx()),
+                            style = Stroke(
+                                width = 2.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
+                            )
+                        )
+                    }
+                }
+            }
         }
 
         // 2c. SCANNING indicator box on user-tapped subject (DokaCam / Kapi Cam style)
@@ -1221,7 +1703,13 @@ fun AiViewfinderOverlay(
         }
 
         // 4. STAGE 2: Smooth Pro-Photographer Target Alignment Guide
-        if (aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null) {
+        AnimatedVisibility(
+            visible = aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null,
+            enter = fadeIn(tween(420, easing = SmoothMorphEasing)) +
+                scaleIn(tween(460, easing = SmoothMorphEasing), initialScale = 0.92f),
+            exit = fadeOut(tween(240, easing = SmoothMorphEasing)),
+            modifier = Modifier.fillMaxSize()
+        ) {
             val animXState = animateFloatAsState(
                 targetValue = alignNormX,
                 animationSpec = spring(stiffness = 155f, dampingRatio = 0.88f),
@@ -1233,70 +1721,65 @@ fun AiViewfinderOverlay(
                 label = "align_y"
             )
             Canvas(modifier = Modifier.fillMaxSize()) {
-                // Pro-photographer composition target box (supports off-center left/right/lower third or center)
-                val desiredX = result.activeAngle.targetX.coerceIn(0.24f, 0.76f)
-                val desiredY = result.activeAngle.targetY.coerceIn(0.26f, 0.74f)
-                val tx = size.width * desiredX
-                val ty = size.height * desiredY
-                val maxTravelX = size.width * 0.32f
+                // Exact reference-video (1000235068.mp4 00:01-00:03) aiming geometry:
+                // White 4-point star crosshair stays FIXED at center (0.5, 0.5) representing camera aim,
+                // while the glowing Colored Ring floats in the direction of the winning composition & glides into the star!
+                val cx0 = size.width * 0.5f
+                val cy0 = size.height * 0.5f
+                val maxTravelX = size.width * 0.34f
                 val maxTravelY = size.height * 0.28f
 
                 // Subtle 3x3 photographer reference grid in Stage 2
-                val gridCol = Color.White.copy(alpha = 0.16f)
+                val gridCol = Color.White.copy(alpha = 0.14f)
                 val gStroke = 1.dp.toPx()
                 drawLine(gridCol, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), gStroke)
                 drawLine(gridCol, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), gStroke)
                 drawLine(gridCol, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), gStroke)
                 drawLine(gridCol, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), gStroke)
 
-                // Reference-video glowing Colored Ring anchored at photographer target point (00:01-00:02)
-                val ringRadius = if (isInsideTarget) 24.dp.toPx() else 21.dp.toPx()
-                drawCircle(
-                    brush = LockGlowBrush,
-                    radius = ringRadius + 5.dp.toPx(),
-                    center = Offset(tx, ty),
-                    style = Stroke(width = 6.dp.toPx()),
-                    alpha = if (isInsideTarget) 0.45f else 0.25f
-                )
-                if (isInsideTarget) {
-                    drawCircle(
-                        color = LevelGreen,
-                        radius = ringRadius,
-                        center = Offset(tx, ty),
-                        style = Stroke(width = 3.5.dp.toPx())
-                    )
-                } else {
-                    drawCircle(
-                        brush = LockGlowBrush,
-                        radius = ringRadius,
-                        center = Offset(tx, ty),
-                        style = Stroke(width = 3.2.dp.toPx())
-                    )
-                }
+                val ringCx = (cx0 + animXState.value * maxTravelX).coerceIn(32.dp.toPx(), size.width - 32.dp.toPx())
+                val ringCy = (cy0 + animYState.value * maxTravelY).coerceIn(96.dp.toPx(), size.height - 72.dp.toPx())
 
-                // Sleek white 4-point star/crosshair sliding smoothly into the colored ring
-                val indCx = (tx + animXState.value * maxTravelX).coerceIn(28.dp.toPx(), size.width - 28.dp.toPx())
-                val indCy = (ty + animYState.value * maxTravelY).coerceIn(90.dp.toPx(), size.height - 60.dp.toPx())
                 if (!isInsideTarget) {
                     drawLine(
-                        color = Color.White.copy(alpha = 0.55f),
-                        start = Offset(tx, ty),
-                        end = Offset(indCx, indCy),
+                        color = Color.White.copy(alpha = 0.50f),
+                        start = Offset(cx0, cy0),
+                        end = Offset(ringCx, ringCy),
                         strokeWidth = 1.4.dp.toPx(),
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 7f)),
                         cap = StrokeCap.Round
                     )
                 }
-                val crossLen = 11.dp.toPx()
-                val crossCol = if (isInsideTarget) LevelGreen else Color.White
+
+                // Glowing Colored Ring (matches 00:01-00:03; morphs seamlessly into Phase 1 center orb on lock!)
+                val ringRadius = if (isInsideTarget) 22.dp.toPx() else 18.dp.toPx()
                 drawCircle(
-                    color = crossCol.copy(alpha = 0.28f),
-                    radius = 12.dp.toPx(),
-                    center = Offset(indCx, indCy)
+                    brush = LockGlowBrush,
+                    radius = ringRadius + 5.dp.toPx(),
+                    center = Offset(ringCx, ringCy),
+                    style = Stroke(width = 6.dp.toPx()),
+                    alpha = if (isInsideTarget) 0.52f else 0.28f
                 )
-                drawLine(crossCol, Offset(indCx - crossLen, indCy), Offset(indCx + crossLen, indCy), 2.4.dp.toPx(), StrokeCap.Round)
-                drawLine(crossCol, Offset(indCx, indCy - crossLen), Offset(indCx, indCy + crossLen), 2.4.dp.toPx(), StrokeCap.Round)
-                drawCircle(color = crossCol, radius = 3.2.dp.toPx(), center = Offset(indCx, indCy))
+                drawCircle(
+                    brush = LockGlowBrush,
+                    radius = ringRadius,
+                    center = Offset(ringCx, ringCy),
+                    style = Stroke(width = if (isInsideTarget) 3.6.dp.toPx() else 3.0.dp.toPx())
+                )
+                if (isInsideTarget) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.22f),
+                        radius = ringRadius - 2.dp.toPx(),
+                        center = Offset(ringCx, ringCy)
+                    )
+                }
+
+                // Fixed center white 4-point star/crosshair (camera aim reticle)
+                val crossLen = 10.dp.toPx()
+                val crossCol = if (isInsideTarget) LevelGreen else Color.White
+                drawLine(crossCol, Offset(cx0 - crossLen, cy0), Offset(cx0 + crossLen, cy0), 2.2.dp.toPx(), StrokeCap.Round)
+                drawLine(crossCol, Offset(cx0, cy0 - crossLen), Offset(cx0, cy0 + crossLen), 2.2.dp.toPx(), StrokeCap.Round)
+                drawCircle(color = crossCol, radius = 2.8.dp.toPx(), center = Offset(cx0, cy0))
             }
         }
 
@@ -1518,8 +2001,9 @@ fun GhostControlsBar(
 ) {
     AnimatedVisibility(
         visible = ghostState.bitmap != null && ghostState.showControls,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(tween(360, easing = SmoothMorphEasing)) +
+            slideInVertically(tween(400, easing = SmoothMorphEasing)) { it / 3 },
+        exit = fadeOut(tween(280, easing = SmoothMorphEasing)),
         modifier = modifier
     ) {
         Column(

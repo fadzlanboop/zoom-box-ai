@@ -57,52 +57,54 @@ data class AdaptiveHdrProfile(
     val skipCpuHdrAboveMegapixels: Float
 ) {
     companion object {
+        // v4.0.0 Pure Optical Film-Grade Calibration (Framed/iPhone natural clarity:
+        // ZERO fake HDR halos, ZERO plastic double-denoising, ZERO synthetic upscale!)
         val FLAGSHIP = AdaptiveHdrProfile(
-            shadowLift = 0.08f,
-            highlightPull = 0.09f,
-            clarityStrength = 0.15f,
-            baseSharpStrength = 0.22f,
-            zoomSharpStrength = 0.48f,
-            sCurveBlend = 0.10f,
-            vibranceStrength = 0.06f,
+            shadowLift = 0.02f,
+            highlightPull = 0.03f,
+            clarityStrength = 0.03f,
+            baseSharpStrength = 0.05f,
+            zoomSharpStrength = 0.12f,
+            sCurveBlend = 0.04f,
+            vibranceStrength = 0.02f,
             denoiseOnBase = false,
             denoiseOnZoom = false,
-            denoiseRangeSigma = 0.020f,
-            maxUpscaleEdge = 4096,
-            targetZoomedEdge = 3600,
-            skipCpuHdrAboveMegapixels = 22.0f
+            denoiseRangeSigma = 0.010f,
+            maxUpscaleEdge = 2048,
+            targetZoomedEdge = 1440,
+            skipCpuHdrAboveMegapixels = 7.5f
         )
 
         val MIDRANGE = AdaptiveHdrProfile(
-            shadowLift = 0.15f,
-            highlightPull = 0.12f,
-            clarityStrength = 0.26f,
-            baseSharpStrength = 0.42f,
-            zoomSharpStrength = 0.82f,
-            sCurveBlend = 0.18f,
-            vibranceStrength = 0.10f,
+            shadowLift = 0.03f,
+            highlightPull = 0.04f,
+            clarityStrength = 0.04f,
+            baseSharpStrength = 0.07f,
+            zoomSharpStrength = 0.15f,
+            sCurveBlend = 0.05f,
+            vibranceStrength = 0.03f,
             denoiseOnBase = false,
-            denoiseOnZoom = true,
-            denoiseRangeSigma = 0.026f,
-            maxUpscaleEdge = 3840,
-            targetZoomedEdge = 3200,
-            skipCpuHdrAboveMegapixels = 26.0f
+            denoiseOnZoom = false,
+            denoiseRangeSigma = 0.012f,
+            maxUpscaleEdge = 2048,
+            targetZoomedEdge = 1440,
+            skipCpuHdrAboveMegapixels = 7.5f
         )
 
         val ENTRY = AdaptiveHdrProfile(
-            shadowLift = 0.23f,
-            highlightPull = 0.16f,
-            clarityStrength = 0.34f,
-            baseSharpStrength = 0.54f,
-            zoomSharpStrength = 0.95f,
-            sCurveBlend = 0.22f,
-            vibranceStrength = 0.14f,
-            denoiseOnBase = true,
-            denoiseOnZoom = true,
-            denoiseRangeSigma = 0.032f,
-            maxUpscaleEdge = 2560,
-            targetZoomedEdge = 2400,
-            skipCpuHdrAboveMegapixels = 18.0f
+            shadowLift = 0.04f,
+            highlightPull = 0.05f,
+            clarityStrength = 0.06f,
+            baseSharpStrength = 0.08f,
+            zoomSharpStrength = 0.18f,
+            sCurveBlend = 0.06f,
+            vibranceStrength = 0.04f,
+            denoiseOnBase = false,
+            denoiseOnZoom = false,
+            denoiseRangeSigma = 0.014f,
+            maxUpscaleEdge = 1920,
+            targetZoomedEdge = 1400,
+            skipCpuHdrAboveMegapixels = 7.5f
         )
     }
 }

@@ -10,6 +10,7 @@ import androidx.compose.ui.geometry.Offset
 enum class AiFlowStage {
     IDLE,
     PICK_SUBJECT,
+    DRAW_YOUR_FRAME,
     SCANNING,
     SELECT_SUBJECT,
     ALIGN_CAMERA,
@@ -163,7 +164,12 @@ data class AiFramingUiState(
     val trackedCenterY: Float? = null,
     val trackedWidth: Float? = null,
     val trackedHeight: Float? = null,
-    val showReviewDialog: Boolean = false
+    val showReviewDialog: Boolean = false,
+    val autoShutterEnabled: Boolean = false,
+    val autoShutterProgress: Float = 0f,
+    val activePoseIndex: Int = -1,
+    val showPoseStrip: Boolean = false,
+    val autoEvApplied: Float? = null
 ) {
     val isLoading: Boolean get() = stage == AiFlowStage.SCANNING
 }
@@ -189,7 +195,9 @@ data class LevelState(
     val isLevel: Boolean = true,
     val hasSensor: Boolean = true,
     val sensorSource: String = "Gyro",
-    val orientationSnapDeg: Int = 0
+    val orientationSnapDeg: Int = 0,
+    val isHandSteady: Boolean = true,
+    val shakeLevel: Float = 0f
 )
 
 /**

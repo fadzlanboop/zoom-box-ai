@@ -215,6 +215,9 @@ import eu.indukto.zoombox.ai.AiInfoDialog
 import eu.indukto.zoombox.ai.AiPostCaptureReviewDialog
 import eu.indukto.zoombox.ai.AiIntentSlider
 import eu.indukto.zoombox.ai.AiViewfinderControls
+import eu.indukto.zoombox.ai.AiBottomActionDeckStrip
+import eu.indukto.zoombox.ai.AiPoseGuideCanvas
+import eu.indukto.zoombox.ai.AiPoseSelectorStrip
 import eu.indukto.zoombox.ai.AiTopStatusBar
 import eu.indukto.zoombox.ai.AiViewfinderOverlay
 import eu.indukto.zoombox.ai.GhostControlsBar
@@ -238,7 +241,7 @@ import com.google.accompanist.permissions.rememberPermissionState
 import com.google.accompanist.permissions.shouldShowRationale
 import java.io.File
 
-private const val FLASH_BURST_DURATION_MS = 120L
+private const val FLASH_BURST_DURATION_MS = 140L
 // Front-camera screen flash: let auto-exposure settle under the white screen,
 // then keep it lit while the sensor reads out.
 private const val SCREEN_FLASH_LEAD_MS = 300L
@@ -2482,7 +2485,7 @@ fun CameraActiveScreen(
     // Cross-fade the grid in/out so flipping the aux toggle never reads as a hard snap.
     val gridAlpha by animateFloatAsState(
         targetValue = if (showGridLines) 1f else 0f,
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = tween(durationMillis = 340, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
         label = "grid_alpha"
     )
 
@@ -2756,7 +2759,9 @@ fun CameraActiveScreen(
                 error = null,
                 showBoxOverlay = true,
                 tappedPoint = null,
-                successToast = null
+                successToast = null,
+                autoShutterProgress = 0f,
+                autoEvApplied = if (aiFramingState.autoZoomEnabled && kotlin.math.abs(cur.suggestedEv) >= 0.2f) cur.suggestedEv else null
             )
         }
         fun isInternetAvailable(): Boolean {
@@ -2771,20 +2776,7 @@ fun CameraActiveScreen(
         }
         val runAiAnalyze: (androidx.compose.ui.geometry.Offset?) -> Unit = { tapped ->
             if (!aiFramingState.isLoading) {
-                if (!isInternetAvailable()) {
-                    val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    aiFramingState = aiFramingState.copy(
-                        stage = AiFlowStage.IDLE,
-                        tappedPoint = null,
-                        error = if (isId) {
-                            "Koneksi internet mati. Fitur AI Guide & Pemburu Bingkai membutuhkan internet agar bisa menganalisis subjek dan bingkai secara maksimal. Silakan nyalakan Wi-Fi atau data seluler lalu coba lagi."
-                        } else {
-                            "No internet connection. AI Guide & Frame Hunter require an active internet connection to analyze subjects and frames accurately. Please turn on Wi-Fi or mobile data and try again."
-                        },
-                        showInfoDialog = true
-                    )
-                } else {
+                run {
                 subjectTracker.reset()
                 aiFramingState = aiFramingState.copy(
                     stage = AiFlowStage.SCANNING,
@@ -2836,7 +2828,8 @@ fun CameraActiveScreen(
                             orientationSnapDeg = snapOrient,
                             intent = currentIntent,
                             focusPointX = tapped?.x,
-                            focusPointY = tapped?.y
+                            focusPointY = tapped?.y,
+                            context = aiContext
                         )
                         res.fold(
                             onSuccess = { framing ->
@@ -2868,8 +2861,15 @@ fun CameraActiveScreen(
                                     val updatedAngles = curSub.angles.mapIndexed { idx, ang ->
                                         val newZ = if (idx == 0) {
                                             val span = kotlin.math.max(finalBox.width, finalBox.height)
+                                            val isScenic = curSub.sceneCategory in setOf(
+                                                eu.indukto.zoombox.ai.SceneCategory.LANDSCAPE,
+                                                eu.indukto.zoombox.ai.SceneCategory.TREE_ARCH,
+                                                eu.indukto.zoombox.ai.SceneCategory.COMBINED,
+                                                eu.indukto.zoombox.ai.SceneCategory.SKY
+                                            )
                                             if (span < 0.30f) kotlin.math.max(ang.zoom, adaptiveZ).coerceIn(1.25f, 4.2f)
-                                            else if (span > 0.58f) kotlin.math.min(ang.zoom, adaptiveZ).coerceIn(1.25f, 1.50f)
+                                            else if (isScenic) kotlin.math.max(ang.zoom, 1.75f).coerceIn(1.60f, 3.6f)
+                                            else if (span > 0.66f) kotlin.math.min(ang.zoom, adaptiveZ).coerceIn(1.25f, 1.55f)
                                             else adaptiveZ.coerceIn(1.25f, 4.2f)
                                         } else ang.zoom.coerceIn(1.25f, 4.5f)
                                         val mm = (23f * newZ + 0.5f).toInt().coerceAtLeast(29)
@@ -2972,8 +2972,8 @@ fun CameraActiveScreen(
                 val startZ = currentHwZoomRef.floatValue.coerceIn(1.0f, maxHw)
                 if (kotlin.math.abs(targetZ - startZ) < 0.01f) return@collect
                 if (startZ <= 1.02f) {
-                    // Hold 1.0x for 1160ms while Phase 1 (680ms approach) + Phase 2 (480ms hold) play cleanly
-                    kotlinx.coroutines.delay(1160L)
+                    // Hold 1.0x for 1100ms while Phase 1 (620ms orb-to-crop bloom) + Phase 2 (480ms hold) play cleanly
+                    kotlinx.coroutines.delay(1100L)
                 }
                 // Unhurried iPhone-style 720ms optical-feel VSync zoom-in synced 1:1 with Phase 3 frame expand
                 val durationNs = 720_000_000L
@@ -3248,7 +3248,18 @@ fun CameraActiveScreen(
             )
         }
 
-        // Compact AI Status Bar utilizing the empty black top strip above the viewfinder
+        // Live Pose Guide vector overlay inside viewfinder (0 APK bloat, rear & front/selfie)
+        if (aiFramingState.activePoseIndex >= 0) {
+            AiPoseGuideCanvas(
+                poseIndex = aiFramingState.activePoseIndex,
+                isFrontCamera = isFrontCamera,
+                modifier = Modifier
+                    .offset(x = vfX, y = vfTop)
+                    .size(width = vfWidth, height = vfHeight)
+            )
+        }
+
+        // Framed-style Clean Black Header Bar (uses empty black area above viewfinder)
         AiTopStatusBar(
             aiState = aiFramingState,
             levelState = levelState,
@@ -3258,6 +3269,23 @@ fun CameraActiveScreen(
             onAlignedLock = {
                 val cur = aiFramingState.result ?: return@AiTopStatusBar
                 applyAiRecommendation(cur)
+            },
+            onCycleIntent = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val next = when (aiFramingState.intent) {
+                    AiCompositionIntent.AUTO -> AiCompositionIntent.PERSON
+                    AiCompositionIntent.PERSON -> AiCompositionIntent.BACKGROUND
+                    AiCompositionIntent.BACKGROUND -> AiCompositionIntent.AUTO
+                }
+                aiFramingState = aiFramingState.copy(intent = next)
+            },
+            onOpenInfo = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                aiFramingState = aiFramingState.copy(showInfoDialog = true)
+            },
+            onOpenSettings = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onOpenSettings()
             }
         )
 
@@ -3303,10 +3331,15 @@ fun CameraActiveScreen(
                 if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
                     runCatching { viewModel.setZoom(1.0f) }
                 }
+                if (aiFramingState.autoEvApplied != null) {
+                    runCatching { viewModel.setExposure(0f) }
+                }
                 aiFramingState = aiFramingState.copy(
                     stage = AiFlowStage.IDLE,
                     showBoxOverlay = false,
-                    tappedPoint = null
+                    tappedPoint = null,
+                    autoShutterProgress = 0f,
+                    autoEvApplied = null
                 )
             },
             onOpenInfo = {
@@ -3337,6 +3370,40 @@ fun CameraActiveScreen(
                     val nextZoom = (viewModel.digitalZoomRatio.value + 0.5f).coerceIn(1f, 5f)
                     runCatching { viewModel.setZoom(nextZoom) }
                 }
+            },
+            onYourFrameDrawn = { drawnBox ->
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+                val currentZoomNow = viewModel.digitalZoomRatio.value
+                val snapYaw = levelState.yawDegrees
+                val snapPitch = levelState.pitchDegrees
+                val snapOrient = levelState.orientationSnapDeg
+                aiScope.launch {
+                    val snap = snapshotProviderRef.value?.invoke()
+                    val customResult = VisionAdvisorClient.buildYourFrameResult(
+                        bitmap = snap,
+                        drawnBox = drawnBox,
+                        currentZoom = currentZoomNow,
+                        anchorYaw = snapYaw,
+                        anchorPitch = snapPitch,
+                        orientationSnapDeg = snapOrient,
+                        isIndonesian = isId
+                    )
+                    if (snap != null) {
+                        runCatching { subjectTracker.initialize(snap, customResult.box) }
+                    }
+                    aiFramingState = aiFramingState.copy(
+                        stage = AiFlowStage.ALIGN_CAMERA,
+                        result = customResult,
+                        error = null,
+                        showBoxOverlay = true,
+                        tappedPoint = null,
+                        trackedCenterX = customResult.box.centerX,
+                        trackedCenterY = customResult.box.centerY,
+                        trackedWidth = customResult.box.width,
+                        trackedHeight = customResult.box.height
+                    )
+                }
             }
         )
 
@@ -3366,55 +3433,7 @@ fun CameraActiveScreen(
             }
         )
 
-        // Ergonomic Thumb-Zone AI Controls Container (Bottom-Right AI Guide + Right-Edge Intent Slider)
-        Box(
-            modifier = Modifier
-                .offset(x = vfX, y = vfTop)
-                .size(width = vfWidth, height = vfHeight)
-        ) {
-            // Right-edge vertical GudoCam Intent Slider (Orang / AUTO / Latar)
-            AiIntentSlider(
-                intent = aiFramingState.intent,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 8.dp),
-                onSelectIntent = { nextIntent ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    aiFramingState = aiFramingState.copy(intent = nextIntent)
-                }
-            )
-
-            // Bottom-right Thumb-Zone AI Dock (AI Guide + Tap-to-Pick Subject + Ghost + Info + AI Review)
-            AiViewfinderControls(
-                aiState = aiFramingState,
-                hasGhost = ghostState.bitmap != null,
-                hasCapturedPhoto = capturedPhotos.isNotEmpty(),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 10.dp, bottom = 10.dp),
-                onAnalyzeClick = triggerAiAnalyze,
-                onPickSubjectModeClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    val nextStage = if (aiFramingState.stage == AiFlowStage.PICK_SUBJECT) {
-                        AiFlowStage.IDLE
-                    } else {
-                        AiFlowStage.PICK_SUBJECT
-                    }
-                    aiFramingState = aiFramingState.copy(stage = nextStage)
-                },
-                onInfoClick = { aiFramingState = aiFramingState.copy(showInfoDialog = true) },
-                onPickGhostClick = {
-                    launchGhostPicker()
-                },
-                onToggleGhostControls = {
-                    ghostState = ghostState.copy(showControls = !ghostState.showControls)
-                },
-                onOpenReviewClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    aiFramingState = aiFramingState.copy(showReviewDialog = true)
-                }
-            )
-        }
+        // Clean Framed-style viewfinder: AI controls now live cleanly in the black top/bottom bars!
 
         // Post-Capture AI Review, Before/After Compare & Polaroid EXIF Frame Dialog
         if (aiFramingState.showReviewDialog && capturedPhotos.isNotEmpty()) {
@@ -3495,24 +3514,7 @@ fun CameraActiveScreen(
         // Anchored to the viewfinder's top-right corner so it stays put inside
         // the corner even as the viewfinder recenters between the top inset
         // and the bottom deck.
-        Box(
-            modifier = Modifier
-                .offset(x = vfX + vfWidth - 60.dp, y = vfTop + 8.dp)
-        ) {
-            IconButton(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onOpenSettings()
-                },
-                modifier = Modifier.size(48.dp).testTag("settings_menu_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,                        contentDescription = stringResource(R.string.settings_label),
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp).rotate(animatedControlAngle)
-                )
-            }
-        }
+        // Settings button moved cleanly into AiTopStatusBar in the black top header!
 
         // Transparent overlay for full-screen swipe when a slider panel is
         // open. Placed BEFORE the floating control surface so the panel
@@ -3691,8 +3693,8 @@ fun CameraActiveScreen(
         // viewfinder box itself.
         AnimatedVisibility(
             visible = flashFlashActive,
-            enter = fadeIn(animationSpec = tween(40)),
-            exit = fadeOut(animationSpec = tween(150)),
+            enter = fadeIn(animationSpec = tween(75, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
+            exit = fadeOut(animationSpec = tween(260, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .offset(y = vfTop)
@@ -3774,10 +3776,31 @@ fun CameraActiveScreen(
                                 val wasAiActive = aiFramingState.stage == AiFlowStage.LOCKED ||
                                     aiFramingState.stage == AiFlowStage.ALIGN_CAMERA ||
                                     aiFramingState.showBoxOverlay
-                                // For AI Compose shots, skip the abrupt 0ms setZoomRatio(1.0f) hard-cut;
-                                // transitioning aiFramingState -> IDLE triggers the smooth 320ms VSync zoom-out!
-                                if (hwZoomed && !wasAiActive) {
-                                    runCatching { hwCam?.cameraControl?.setZoomRatio(1.0f) }
+                                // Zero-blink post-capture zoom-out: for AI Compose shots set isZoomingOutAfterAi=true
+                                // synchronously BEFORE stage -> IDLE (eliminating any 1-frame white-box flash!).
+                                // For manual hwZoomed shots, smoothly ease hardware zoom back to 1.0x over 360ms.
+                                if (wasAiActive && currentHwZoomRef.floatValue > 1.01f) {
+                                    isZoomingOutAfterAi = true
+                                } else if (hwZoomed && !wasAiActive) {
+                                    val ctrl = hwCam?.cameraControl
+                                    val startZ = appliedHwZoom.coerceAtLeast(1.0f)
+                                    if (ctrl != null && startZ > 1.01f) {
+                                        aiScope.launch {
+                                            val durNs = 360_000_000L
+                                            val sNs = withFrameNanos { it }
+                                            while (true) {
+                                                val nNs = withFrameNanos { it }
+                                                val t = ((nNs - sNs).toFloat() / durNs.toFloat()).coerceIn(0f, 1f)
+                                                val inv = 1f - t
+                                                val eased = 1f - inv * inv * inv * inv
+                                                runCatching { ctrl.setZoomRatio((startZ + (1.0f - startZ) * eased).coerceAtLeast(1.0f)) }
+                                                if (t >= 1f) break
+                                            }
+                                            runCatching { ctrl.setZoomRatio(1.0f) }
+                                        }
+                                    } else {
+                                        runCatching { ctrl?.setZoomRatio(1.0f) }
+                                    }
                                 }
                                 viewModel.processAndSavePhoto(
                                     context = context,
@@ -3805,7 +3828,9 @@ fun CameraActiveScreen(
                                         trackedCenterX = null,
                                         trackedCenterY = null,
                                         trackedWidth = null,
-                                        trackedHeight = null
+                                        trackedHeight = null,
+                                        autoShutterProgress = 0f,
+                                        autoEvApplied = null
                                     )
                                 }
                             },
@@ -3924,16 +3949,115 @@ fun CameraActiveScreen(
         // bar and the gesture pill on edge-to-edge devices (API 35+ enforces
         // edge-to-edge); it is a no-op where insets are zero.
         // Spec `bottom-deck`: top 72.77%; `deck-surface` top 78.4% (both black).
+        // Smart Auto-Shutter: when AI is LOCKED, Auto-Shutter is ON, and hand is steady for ~900ms,
+        // animate a clean progress arc around the shutter button and capture automatically once!
+        androidx.compose.runtime.LaunchedEffect(
+            aiFramingState.stage,
+            aiFramingState.autoShutterEnabled,
+            levelState.isHandSteady,
+            captureInFlight,
+            timerCountdown,
+            screenFlashActive
+        ) {
+            if (aiFramingState.stage == AiFlowStage.LOCKED &&
+                aiFramingState.autoShutterEnabled &&
+                levelState.isHandSteady &&
+                !captureInFlight &&
+                timerCountdown < 0 &&
+                !screenFlashActive
+            ) {
+                val steps = 18
+                for (step in 1..steps) {
+                    kotlinx.coroutines.delay(50L)
+                    aiFramingState = aiFramingState.copy(autoShutterProgress = step.toFloat() / steps.toFloat())
+                }
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                aiFramingState = aiFramingState.copy(autoShutterProgress = 0f)
+                requestCapture()
+            } else if (aiFramingState.autoShutterProgress > 0f) {
+                aiFramingState = aiFramingState.copy(autoShutterProgress = 0f)
+            }
+        }
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .background(Color.Black)
                 .navigationBarsPadding()
-                .padding(bottom = 40.dp, top = 0.dp),
+                .padding(bottom = 32.dp, top = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
+            // ── Live Pose Selector Strip (only when Pose toggled, sits cleanly in black bar) ──
+            if (aiFramingState.showPoseStrip) {
+                AiPoseSelectorStrip(
+                    activePoseIndex = aiFramingState.activePoseIndex,
+                    isIndonesian = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN,
+                    onSelectPose = { idx ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        aiFramingState = aiFramingState.copy(activePoseIndex = idx)
+                    },
+                    onClose = {
+                        aiFramingState = aiFramingState.copy(showPoseStrip = false)
+                    }
+                )
+            }
+
+            // ── Framed-Style Clean Single-Row AI Studio Strip (in black area above aux row) ──
+            AiBottomActionDeckStrip(
+                aiState = aiFramingState,
+                hasGhost = ghostState.bitmap != null,
+                hasCapturedPhoto = capturedPhotos.isNotEmpty(),
+                onAnalyzeClick = triggerAiAnalyze,
+                onYourFrameClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val nextStage = if (aiFramingState.stage == AiFlowStage.DRAW_YOUR_FRAME) {
+                        AiFlowStage.IDLE
+                    } else {
+                        AiFlowStage.DRAW_YOUR_FRAME
+                    }
+                    aiFramingState = aiFramingState.copy(stage = nextStage, showPoseStrip = false)
+                },
+                onPickSubjectClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val nextStage = if (aiFramingState.stage == AiFlowStage.PICK_SUBJECT) {
+                        AiFlowStage.IDLE
+                    } else {
+                        AiFlowStage.PICK_SUBJECT
+                    }
+                    aiFramingState = aiFramingState.copy(stage = nextStage, showPoseStrip = false)
+                },
+                onPoseClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val opening = !aiFramingState.showPoseStrip
+                    aiFramingState = aiFramingState.copy(
+                        showPoseStrip = opening,
+                        activePoseIndex = if (opening && aiFramingState.activePoseIndex < 0) {
+                            if (isFrontCamera) 10 else 0
+                        } else aiFramingState.activePoseIndex
+                    )
+                },
+                onToggleAutoShutter = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    aiFramingState = aiFramingState.copy(
+                        autoShutterEnabled = !aiFramingState.autoShutterEnabled,
+                        autoShutterProgress = 0f
+                    )
+                },
+                onGhostClick = {
+                    if (ghostState.bitmap != null) {
+                        ghostState = ghostState.copy(showControls = !ghostState.showControls)
+                    } else {
+                        launchGhostPicker()
+                    }
+                },
+                onReviewClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    aiFramingState = aiFramingState.copy(showReviewDialog = true)
+                }
+            )
+
             // ── Row 1: Auxiliary Controls ──────────────────────────────
             // Outer 56dp buttons centered above the 60dp gallery / 62dp
             // preset tiles below (24/30 and 21/31 insets) → 26/24dp here.
@@ -4075,13 +4199,19 @@ fun CameraActiveScreen(
                     }
                 }
 
-                // Center: Shutter button (spec `shutter-button`: ~84px circle,
-                // black outer, #EF4444 fill with 4px white ring).
+                // Center: Shutter button — lights up luminous Amber/Gold when AI is LOCKED
+                // and draws a smooth circular countdown arc when Smart Auto-Shutter is firing!
+                val isAiLockedShutter = aiFramingState.stage == AiFlowStage.LOCKED && aiFramingState.showBoxOverlay
+                val shutterRingColor by animateColorAsState(
+                    targetValue = if (isAiLockedShutter) Color(0xFFFBBF24) else Color.White,
+                    animationSpec = tween(durationMillis = 260),
+                    label = "shutter_ring_color"
+                )
                 Box(
                     modifier = Modifier
                         .size(84.dp)
                         .background(Color.Black, CircleShape)
-                        .border(4.dp, Color.White, CircleShape)
+                        .border(if (isAiLockedShutter) 4.5.dp else 4.dp, shutterRingColor, CircleShape)
                         .padding(5.dp)
                         .testTag("shutter_button")
                         .clickable(enabled = !captureInFlight && timerCountdown < 0 && !screenFlashActive) {
@@ -4132,8 +4262,25 @@ fun CameraActiveScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .scale(s)
-                            .background(Color(0xFFEF4444), CircleShape)
+                            .background(
+                                if (isAiLockedShutter) Color(0xFFF59E0B) else Color(0xFFEF4444),
+                                CircleShape
+                            )
                     )
+                    if (aiFramingState.autoShutterProgress > 0f) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawArc(
+                                color = Color.White,
+                                startAngle = -90f,
+                                sweepAngle = 360f * aiFramingState.autoShutterProgress.coerceIn(0f, 1f),
+                                useCenter = false,
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                    width = 3.5.dp.toPx(),
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                )
+                            )
+                        }
+                    }
                 }
 
                 // Right: Retro camera preset picker button with liquid-glass
@@ -4287,8 +4434,10 @@ fun CameraActiveScreen(
         // 7. Photo Viewer Overlay
         AnimatedVisibility(
             visible = selectedPhoto != null,
-            enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
-            exit = fadeOut() + slideOutVertically(targetOffsetY = { it })
+            enter = fadeIn(tween(380, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) +
+                slideInVertically(tween(440, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)), initialOffsetY = { it }),
+            exit = fadeOut(tween(300, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) +
+                slideOutVertically(tween(340, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)), targetOffsetY = { it })
         ) {
             val activePhoto = selectedPhoto
             if (activePhoto != null) {

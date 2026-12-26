@@ -162,7 +162,7 @@ data class RetroRenderParams(
  * of snapping. Captures always use the final target snapshot, never a
  * mid-fade interpolation.
  */
-const val LOOK_CROSSFADE_DURATION_MS = 250
+const val LOOK_CROSSFADE_DURATION_MS = 380
 
 private fun lerpFloat(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 

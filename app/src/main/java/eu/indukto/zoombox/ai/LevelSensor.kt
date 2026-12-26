@@ -76,6 +76,9 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
         var lastRoll = 0f
         var currentSnapDeg = 0
         var lastSnapDeg = 0
+        var smoothMotion = 0f
+        var steadySinceNs = 0L
+        var lastSteadyState = true
         val alpha = 0.34f
 
         val listener = object : SensorEventListener {
@@ -170,17 +173,32 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                     }
 
                     val nowNs = event.timestamp
+                    var stepDyaw = smoothYaw - lastYaw
+                    while (stepDyaw > 180f) stepDyaw -= 360f
+                    while (stepDyaw < -180f) stepDyaw += 360f
+                    val instMotion = abs(stepDyaw) + abs(smoothPitch - lastPitch) + abs(smoothRoll - lastRoll)
+                    smoothMotion = smoothMotion * 0.72f + instMotion * 0.28f
+                    if (smoothMotion <= 0.55f) {
+                        if (steadySinceNs == 0L) steadySinceNs = nowNs
+                    } else if (smoothMotion >= 1.10f) {
+                        steadySinceNs = 0L
+                    }
+                    val isSteadyNow = steadySinceNs > 0L && (nowNs - steadySinceNs) >= 380_000_000L
+                    val shakeNorm = (smoothMotion / 2.2f).coerceIn(0f, 1f)
+
                     val snapChanged = currentSnapDeg != lastSnapDeg
-                    val movedEnough = snapChanged ||
+                    val steadyChanged = isSteadyNow != lastSteadyState
+                    val movedEnough = snapChanged || steadyChanged ||
                         abs(smoothYaw - lastYaw) >= 0.20f ||
                         abs(smoothPitch - lastPitch) >= 0.20f ||
                         abs(smoothRoll - lastRoll) >= 0.25f
-                    if (lastEmitNs == 0L || snapChanged || (nowNs - lastEmitNs >= 16_000_000L && movedEnough)) {
+                    if (lastEmitNs == 0L || snapChanged || steadyChanged || (nowNs - lastEmitNs >= 16_000_000L && movedEnough)) {
                         lastEmitNs = nowNs
                         lastYaw = smoothYaw
                         lastPitch = smoothPitch
                         lastRoll = smoothRoll
                         lastSnapDeg = currentSnapDeg
+                        lastSteadyState = isSteadyNow
                         val isLevel = abs(smoothRoll) <= 1.8f
                         state.value = LevelState(
                             yawDegrees = smoothYaw,
@@ -189,7 +207,9 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                             isLevel = isLevel,
                             hasSensor = true,
                             sensorSource = sourceLabel,
-                            orientationSnapDeg = currentSnapDeg
+                            orientationSnapDeg = currentSnapDeg,
+                            isHandSteady = isSteadyNow,
+                            shakeLevel = shakeNorm
                         )
                     }
                 }

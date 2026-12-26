@@ -35,6 +35,7 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -826,7 +827,7 @@ fun CameraPreviewView(
         try {
             progress.animateTo(
                 1f,
-                tween(LOOK_CROSSFADE_DURATION_MS, easing = LinearEasing)
+                tween(LOOK_CROSSFADE_DURATION_MS, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))
             ) {
                 val t = value
                 val p = fromParams.lerp(renderParams, t)
