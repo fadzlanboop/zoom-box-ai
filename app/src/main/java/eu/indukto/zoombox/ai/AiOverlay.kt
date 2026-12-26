@@ -1282,8 +1282,7 @@ fun AiViewfinderOverlay(
                 append(ruleLabel)
                 append(filterBit)
                 if (summaryTip.isNotBlank()) {
-                    append("
-")
+                    append('\n')
                     append(summaryTip)
                 }
             }
