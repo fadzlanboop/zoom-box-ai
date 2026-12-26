@@ -4321,11 +4321,16 @@ fun CameraActiveScreen(
                         val wasAiAtShutter = aiFramingState.stage == AiFlowStage.LOCKED ||
                             aiFramingState.stage == AiFlowStage.ALIGN_CAMERA ||
                             aiFramingState.showBoxOverlay
+                        val flashWillFire = screenFlashActive ||
+                            flashMode == 1 ||
+                            (flashMode == 0 && liveAmbientLuma < 0.32f)
                         val runNightHdrFusion = nightHdrFusionEnabled &&
+                            !flashWillFire &&
                             liveAmbientLuma < 0.24f &&
                             !rawModeEnabled &&
                             !viewModel.doubleExposureActive.value
                         val runBestShotBurst = !runNightHdrFusion &&
+                            !flashWillFire &&
                             wasAiAtShutter &&
                             aiBestShotEnabled &&
                             !rawModeEnabled &&

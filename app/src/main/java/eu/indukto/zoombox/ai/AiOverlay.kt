@@ -1268,22 +1268,17 @@ fun AiViewfinderOverlay(
     // Zoom-aware precision lock tolerance in true 1:1 screen coordinates:
     // Tight enough to never lock while off-target, smooth enough to lock cleanly when dead-on.
     val activeZoomForLock = (result?.suggestedZoom ?: 1.5f).coerceIn(1.15f, 3.2f)
-    val lockTolerance = (0.075f / activeZoomForLock).coerceIn(0.036f, 0.062f)
-    val isInsideTarget = aiState.stage == AiFlowStage.ALIGN_CAMERA && alignDist <= lockTolerance
-    val isInsideSecondary = aiState.stage == AiFlowStage.ALIGN_CAMERA &&
-        hasSecondaryOnScreen && secSubjectIdx >= 0 &&
-        (secAlignDist <= (lockTolerance * 1.35f) || secCrosshairInsideBox) && !isInsideTarget
+    val lockTolerance = (0.062f / activeZoomForLock).coerceIn(0.032f, 0.052f)
+    val isInsideTarget = aiState.stage == AiFlowStage.ALIGN_CAMERA && !isPrimaryOffScreen && alignDist <= lockTolerance
+    // Cyan Box #2 is strictly tap-to-switch (v5.0.3): NEVER auto-lock or hijack when '+' passes over it!
+    val isInsideSecondary = false
     var hasLockedThisStage by remember(aiState.stage, result) { mutableStateOf(false) }
-    LaunchedEffect(isInsideTarget, isInsideSecondary, secSubjectIdx, hasLockedThisStage, aiState.stage, levelState.hasSensor) {
+    LaunchedEffect(isInsideTarget, hasLockedThisStage, aiState.stage, levelState.hasSensor) {
         if (aiState.stage == AiFlowStage.ALIGN_CAMERA && !hasLockedThisStage) {
             if (isInsideTarget) {
                 delay(380)
                 hasLockedThisStage = true
                 onAlignedLock()
-            } else if (isInsideSecondary && secSubjectIdx >= 0) {
-                delay(380)
-                hasLockedThisStage = true
-                onLockSubject(secSubjectIdx)
             } else if (!levelState.hasSensor) {
                 delay(900)
                 hasLockedThisStage = true
@@ -2201,23 +2196,53 @@ fun AiViewfinderOverlay(
                     drawLine(crossCol, Offset(tx, ty - crossLen), Offset(tx, ty + crossLen), 2.5.dp.toPx(), StrokeCap.Round)
                 }
 
-                // Clean Framed-style full-area tap hitboxes (v4.5.1: zero floating label pills on frames).
-                // Tapping anywhere inside the Yellow frame locks it immediately; tapping anywhere inside
-                // the Cyan frame switches directly to that alternative composition.
+                // Clean Framed-style full-area tap hitboxes (v5.0.3: Cyan #2 underneath, Yellow #1 on top).
+                // Tapping anywhere inside the active Yellow frame ALWAYS wins on overlap and locks it;
+                // tapping the non-overlapping Cyan frame switches directly to that alternative composition.
                 val primarySubName = result?.subject.orEmpty()
+                if (hasSecondaryOnScreen && secSubjectIdx >= 0) {
+                    val secSub = result?.subjects?.getOrNull(secSubjectIdx)
+                    if (secSub != null) {
+                        val secRaw = secSub.angles.firstOrNull()?.box ?: secSub.box
+                        val secWFrac = secRaw.width.coerceIn(0.12f, 0.31f)
+                        val secHFrac = secRaw.height.coerceIn(0.13f, 0.33f)
+                        val secCxFrac = animSecXState.value.coerceIn(secWFrac * 0.5f + 0.02f, 1f - secWFrac * 0.5f - 0.02f)
+                        val secCyFrac = animSecYState.value.coerceIn(secHFrac * 0.5f + 0.10f, 1f - secHFrac * 0.5f - 0.06f)
+                        // Center-core tap hitbox (60% inner area, excluding outer borders)
+                        val secTapWFrac = (secWFrac * 0.60f).coerceAtLeast(0.08f)
+                        val secTapHFrac = (secHFrac * 0.60f).coerceAtLeast(0.08f)
+                        Box(
+                            modifier = Modifier
+                                .offset(
+                                    x = containerW * (secCxFrac - secTapWFrac * 0.5f),
+                                    y = containerH * (secCyFrac - secTapHFrac * 0.5f)
+                                )
+                                .width(containerW * secTapWFrac)
+                                .height(containerH * secTapHFrac)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { onSwitchAlignSubject(secSubjectIdx) }
+                        )
+                    }
+                }
+
                 if (!isPrimaryOffScreen) {
                     val pWFrac = boxWFrac.coerceIn(0.14f, 0.42f)
                     val pHFrac = boxHFrac.coerceIn(0.16f, 0.46f)
                     val pCxFrac = animBoxXState.value.coerceIn(pWFrac * 0.5f + 0.02f, 1f - pWFrac * 0.5f - 0.02f)
                     val pCyFrac = animBoxYState.value.coerceIn(pHFrac * 0.5f + 0.10f, 1f - pHFrac * 0.5f - 0.06f)
+                    // Center-core tap hitbox (60% inner area, excluding outer borders)
+                    val pTapWFrac = (pWFrac * 0.60f).coerceAtLeast(0.09f)
+                    val pTapHFrac = (pHFrac * 0.60f).coerceAtLeast(0.09f)
                     Box(
                         modifier = Modifier
                             .offset(
-                                x = containerW * (pCxFrac - pWFrac * 0.5f),
-                                y = containerH * (pCyFrac - pHFrac * 0.5f)
+                                x = containerW * (pCxFrac - pTapWFrac * 0.5f),
+                                y = containerH * (pCyFrac - pTapHFrac * 0.5f)
                             )
-                            .width(containerW * pWFrac)
-                            .height(containerH * pHFrac)
+                            .width(containerW * pTapWFrac)
+                            .height(containerH * pTapHFrac)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
@@ -2257,30 +2282,8 @@ fun AiViewfinderOverlay(
                     }
                 }
 
-                // Full-frame hitbox for Cyan Box #2 (no floating text label — tap anywhere inside the cyan frame)
-                if (hasSecondaryOnScreen && secSubjectIdx >= 0) {
-                    val secSub = result?.subjects?.getOrNull(secSubjectIdx)
-                    if (secSub != null) {
-                        val secRaw = secSub.angles.firstOrNull()?.box ?: secSub.box
-                        val secWFrac = secRaw.width.coerceIn(0.12f, 0.31f)
-                        val secHFrac = secRaw.height.coerceIn(0.13f, 0.33f)
-                        val secCxFrac = animSecXState.value.coerceIn(secWFrac * 0.5f + 0.02f, 1f - secWFrac * 0.5f - 0.02f)
-                        val secCyFrac = animSecYState.value.coerceIn(secHFrac * 0.5f + 0.10f, 1f - secHFrac * 0.5f - 0.06f)
-                        Box(
-                            modifier = Modifier
-                                .offset(
-                                    x = containerW * (secCxFrac - secWFrac * 0.5f),
-                                    y = containerH * (secCyFrac - secHFrac * 0.5f)
-                                )
-                                .width(containerW * secWFrac)
-                                .height(containerH * secHFrac)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) { onSwitchAlignSubject(secSubjectIdx) }
-                        )
-                    }
-                } else if (secOffScreenCandidateIdx >= 0) {
+                // Off-screen Cyan arrow indicator when secondary target is outside viewport
+                if (!(hasSecondaryOnScreen && secSubjectIdx >= 0) && secOffScreenCandidateIdx >= 0) {
                     // Off-screen Cyan Edge Indicator Pill so Hidden Gem #2 never silently disappears!
                     val offSub = result?.subjects?.getOrNull(secOffScreenCandidateIdx)
                     if (offSub != null) {
