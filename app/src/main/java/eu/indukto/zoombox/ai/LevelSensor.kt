@@ -51,10 +51,12 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
             sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         }.getOrNull()
 
-        val activeSensor = rotationSensor ?: gameRotationSensor ?: gravitySensor ?: accelSensor
+        // Prefer TYPE_GAME_ROTATION_VECTOR (pure Gyro + Accel, ZERO magnetometer jumps indoors/near metal)
+        // for rock-solid AR-grade tracking stability like iOS CoreMotion; fall back to TYPE_ROTATION_VECTOR.
+        val activeSensor = gameRotationSensor ?: rotationSensor ?: gravitySensor ?: accelSensor
         val sourceLabel = when (activeSensor) {
-            rotationSensor -> "Gyro 3-Axis"
             gameRotationSensor -> "Game Gyro"
+            rotationSensor -> "Gyro 3-Axis"
             gravitySensor -> "Gravity"
             accelSensor -> "Accel"
             else -> "Manual"
@@ -163,12 +165,21 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                         var dyaw = rawYaw - smoothYaw
                         while (dyaw > 180f) dyaw -= 360f
                         while (dyaw < -180f) dyaw += 360f
-                        smoothYaw += dyaw * alpha
-                        smoothPitch += (rawPitch - smoothPitch) * alpha
+                        val dpitchRaw = rawPitch - smoothPitch
+                        // Adaptive 1-Euro style smoothing: ultra-steady when holding still (zero micro-jitter),
+                        // crisp & responsive when panning/tilting fast (zero lag).
+                        val angularSpeed = abs(dyaw) + abs(dpitchRaw)
+                        val dynAlpha = when {
+                            angularSpeed < 0.35f -> 0.16f
+                            angularSpeed < 1.20f -> 0.28f
+                            else -> 0.46f
+                        }
+                        smoothYaw += dyaw * dynAlpha
+                        smoothPitch += dpitchRaw * dynAlpha
                         smoothRoll = if (currentSnapDeg != prevSnapDeg) {
                             clampedRoll
                         } else {
-                            smoothRoll + (clampedRoll - smoothRoll) * alpha
+                            smoothRoll + (clampedRoll - smoothRoll) * dynAlpha
                         }
                     }
 
@@ -189,10 +200,10 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                     val snapChanged = currentSnapDeg != lastSnapDeg
                     val steadyChanged = isSteadyNow != lastSteadyState
                     val movedEnough = snapChanged || steadyChanged ||
-                        abs(smoothYaw - lastYaw) >= 0.20f ||
-                        abs(smoothPitch - lastPitch) >= 0.20f ||
-                        abs(smoothRoll - lastRoll) >= 0.25f
-                    if (lastEmitNs == 0L || snapChanged || steadyChanged || (nowNs - lastEmitNs >= 16_000_000L && movedEnough)) {
+                        abs(smoothYaw - lastYaw) >= 0.08f ||
+                        abs(smoothPitch - lastPitch) >= 0.08f ||
+                        abs(smoothRoll - lastRoll) >= 0.15f
+                    if (lastEmitNs == 0L || snapChanged || steadyChanged || (nowNs - lastEmitNs >= 12_000_000L && movedEnough)) {
                         lastEmitNs = nowNs
                         lastYaw = smoothYaw
                         lastPitch = smoothPitch

@@ -119,6 +119,7 @@ import eu.indukto.zoombox.ui.theme.materialChrome
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -1025,8 +1026,10 @@ fun AiViewfinderOverlay(
     val isLevel by remember { derivedStateOf { abs(animatedRollState.value) <= 1.8f } }
     val result = aiState.result
 
-    // Compute live normalized alignment offset (-1f..1f) during ALIGN_CAMERA
-    // Softened gain (28° span) & anchored to activeAngle's photographer target point (targetX, targetY)
+    // Compute TRUE 1:1 normalized screen-space alignment offset during ALIGN_CAMERA.
+    // Anchored directly to activeAngle's real box/tracked subject and photographer target (targetX, targetY)
+    // so the glowing ring sits directly on the actual subject/sky region (never shrunk short!) and glides
+    // 1:1 with real lens FOV until the exact AI-chosen composition locks dead-on.
     var alignNormX = 0f
     var alignNormY = 0f
     var userAlignX = 0f
@@ -1038,45 +1041,90 @@ fun AiViewfinderOverlay(
     var liveAnchorPitch by remember(aiState.stage, result?.selectedSubjectIndex, result?.selectedAngleIndex, levelState.orientationSnapDeg) {
         mutableStateOf<Float?>(null)
     }
+    var lastVisualTrackX by remember(aiState.stage, result?.selectedSubjectIndex, result?.selectedAngleIndex, levelState.orientationSnapDeg) {
+        mutableStateOf<Float?>(null)
+    }
+    var lastVisualTrackY by remember(aiState.stage, result?.selectedSubjectIndex, result?.selectedAngleIndex, levelState.orientationSnapDeg) {
+        mutableStateOf<Float?>(null)
+    }
     if (aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null) {
-        if (liveAnchorYaw == null && levelState.hasSensor) {
-            liveAnchorYaw = levelState.yawDegrees
-            liveAnchorPitch = levelState.pitchDegrees
-        }
-        val baseYaw = liveAnchorYaw ?: result.anchorYaw
-        val basePitch = liveAnchorPitch ?: result.anchorPitch
-
-        // Anchor target to the pro-photographer composition point (targetX, targetY) —
-        // supports off-center Rule of Thirds / Negative Space / Scenic Dominance (left/right/lower third)
-        // as well as centered symmetry/frame-in-frame in ALL 360° orientations (Portrait, Landscape L/R, 180°).
         val desiredX = result.activeAngle.targetX.coerceIn(0.24f, 0.76f)
         val desiredY = result.activeAngle.targetY.coerceIn(0.26f, 0.74f)
-        val liveSubX = aiState.trackedCenterX ?: result.box.centerX
-        val liveSubY = aiState.trackedCenterY ?: result.box.centerY
-        val sox = (liveSubX - desiredX) * 1.35f
-        val soy = (liveSubY - desiredY) * 1.35f
+        val hasVisualTrack = aiState.trackedCenterX != null && aiState.trackedCenterY != null
+        val rawSubX = aiState.trackedCenterX ?: result.activeAngle.box.centerX
+        val rawSubY = aiState.trackedCenterY ?: result.activeAngle.box.centerY
+
+        // For open scenic/sky scenes (pure FOV gyro, no discrete visual tracker box):
+        // Preserve the EXACT snapshot orientation (result.anchorYaw / result.anchorPitch) so tilting up
+        // toward the sky or panning across a landscape is NEVER erased or re-anchored mid-motion.
+        // For discrete tracked subjects (bottle, person, building): re-anchor gyro ONLY when the visual
+        // tracker delivers a confirmed position update, eliminating visual+gyro double-counting while
+        // keeping silky 60fps micro-interpolation between visual frames.
+        val baseYaw: Float
+        val basePitch: Float
+        if (hasVisualTrack) {
+            val visualMoved = lastVisualTrackX != null && lastVisualTrackY != null &&
+                (abs(rawSubX - lastVisualTrackX!!) > 0.003f || abs(rawSubY - lastVisualTrackY!!) > 0.003f)
+            if ((liveAnchorYaw == null || visualMoved) && levelState.hasSensor) {
+                liveAnchorYaw = levelState.yawDegrees
+                liveAnchorPitch = levelState.pitchDegrees
+            }
+            if (lastVisualTrackX == null || visualMoved) {
+                lastVisualTrackX = rawSubX
+                lastVisualTrackY = rawSubY
+            }
+            baseYaw = liveAnchorYaw ?: result.anchorYaw
+            basePitch = liveAnchorPitch ?: result.anchorPitch
+        } else {
+            baseYaw = result.anchorYaw
+            basePitch = result.anchorPitch
+        }
+
+        // True 1:1 normalized screen-space displacement converted into user-upright axes
+        // (supports Portrait 0°, Landscape Left +90°, Landscape Right -90°, and Upside-Down 180°).
+        val errX = rawSubX - desiredX
+        val errY = rawSubY - desiredY
 
         val snapDeg = levelState.orientationSnapDeg
-        val (initUserX, initUserY) = when (snapDeg) {
-            90 -> soy to -sox
-            -90 -> -soy to sox
-            180 -> -sox to -soy
-            else -> sox to soy
+        val isLandscape = snapDeg == 90 || snapDeg == -90
+        val (initUserX, rawInitUserY) = when (snapDeg) {
+            90 -> errY to -errX
+            -90 -> -errY to errX
+            180 -> -errX to -errY
+            else -> errX to errY
+        }
+        // Apply AI sky/ground vertical intent in USER-UPRIGHT coordinates (AFTER snapDeg rotation!)
+        // so "aim up toward the sky" ALWAYS guides upward in Portrait AND Landscape (+90°/-90°/180°)!
+        var initUserY = rawInitUserY
+        if (!hasVisualTrack) {
+            val aiHintLower = "${result.subject} ${result.tip} ${result.angleTip} ${result.composition}".lowercase(Locale.US)
+            val wantsSkyUp = result.sceneCategory == SceneCategory.SKY ||
+                result.rule == CompositionRule.HORIZON_LOW_SKY ||
+                Regex("(langit|awan|sunset|senja|matahari|dongak|ke atas|sky|cloud|tilt up)").containsMatchIn(aiHintLower)
+            val wantsGroundDown = result.rule == CompositionRule.HORIZON_HIGH_LAND ||
+                Regex("(ke bawah|turunkan|tilt down)").containsMatchIn(aiHintLower)
+            if (wantsSkyUp && initUserY > -0.14f && basePitch < 24f) {
+                initUserY = -0.22f
+            } else if (wantsGroundDown && initUserY < 0.14f && basePitch > -24f) {
+                initUserY = 0.18f
+            }
         }
 
         var dyaw = levelState.yawDegrees - baseYaw
         while (dyaw > 180f) dyaw -= 360f
         while (dyaw < -180f) dyaw += 360f
-        val dpitch = (levelState.pitchDegrees - basePitch).coerceIn(-45f, 45f)
+        val dpitch = (levelState.pitchDegrees - basePitch).coerceIn(-65f, 65f)
 
-        // Verified via 4-orientation 3D matrix simulation against Direct Vector Math in LevelSensor.kt:
-        // In user-upright space:
-        // Turn phone LEFT  -> dyaw < 0   -> -dyaw/16 > 0 (LEFT box slides RIGHT into target)
-        // Turn phone RIGHT -> dyaw > 0   -> -dyaw/16 < 0 (RIGHT box slides LEFT into target)
-        // Tilt camera UP   -> dpitch > 0 -> +dpitch/16 > 0 (UPPER box slides DOWN into target)
-        // Tilt camera DOWN -> dpitch < 0 -> +dpitch/16 < 0 (LOWER box slides UP into target)
-        userAlignX = (initUserX - dyaw / 16f).coerceIn(-0.85f, 0.85f)
-        userAlignY = (initUserY + dpitch / 16f).coerceIn(-0.85f, 0.85f)
+        // True 1:1 spherical real-lens FOV angular mapping for BOTH Portrait & Landscape:
+        // Portrait (0°/180°): HFOV ~56°, VFOV ~72° | Landscape (+90°/-90°): HFOV ~72°, VFOV ~56°.
+        // Multiply dyaw by cos(avgPitch) so aiming high up at sky/trees/buildings stays 100% exact!
+        val alignBaseZoom = if (result.sourceMode == "YourFrame") result.previousZoom.coerceIn(1.0f, 5.0f) else 1.0f
+        val hFovDeg = ((if (isLandscape) 72f else 56f) / alignBaseZoom).coerceIn(10f, 92f)
+        val vFovDeg = ((if (isLandscape) 56f else 72f) / alignBaseZoom).coerceIn(10f, 92f)
+        val avgPitchRad = Math.toRadians(((basePitch + levelState.pitchDegrees) * 0.5f).coerceIn(-70f, 70f).toDouble())
+        val effectiveDyaw = dyaw * cos(avgPitchRad).toFloat().coerceAtLeast(0.30f)
+        userAlignX = (initUserX - effectiveDyaw / hFovDeg).coerceIn(-0.92f, 0.92f)
+        userAlignY = (initUserY + dpitch / vFovDeg).coerceIn(-0.92f, 0.92f)
 
         val (sxAlign, syAlign) = when (snapDeg) {
             90 -> -userAlignY to userAlignX
@@ -1089,10 +1137,10 @@ fun AiViewfinderOverlay(
         alignDist = hypot(userAlignX, userAlignY)
     }
 
-    // Zoom-aware precision lock tolerance: hardware zoom magnifies any pre-zoom offset by suggestedZoom,
-    // so require tighter centering before auto-lock (never auto-lock prematurely while subject is off-center!)
-    val activeZoomForLock = (result?.suggestedZoom ?: 1.5f).coerceIn(1.25f, 3.2f)
-    val lockTolerance = (0.11f / activeZoomForLock).coerceIn(0.052f, 0.088f)
+    // Zoom-aware precision lock tolerance in true 1:1 screen coordinates:
+    // Tight enough to never lock while off-target, smooth enough to lock cleanly when dead-on.
+    val activeZoomForLock = (result?.suggestedZoom ?: 1.5f).coerceIn(1.15f, 3.2f)
+    val lockTolerance = (0.075f / activeZoomForLock).coerceIn(0.036f, 0.062f)
     val isInsideTarget = aiState.stage == AiFlowStage.ALIGN_CAMERA && alignDist <= lockTolerance
     var hasLockedThisStage by remember(aiState.stage, result) { mutableStateOf(false) }
     LaunchedEffect(isInsideTarget, hasLockedThisStage, aiState.stage, levelState.hasSensor) {
@@ -1409,17 +1457,32 @@ fun AiViewfinderOverlay(
                 } else if (isInsideTarget) {
                     if (isIndonesian) "Pas di tengah — menyusun bingkai..." else "Centered — framing up..."
                 } else {
-                    val dirCue = if (abs(userAlignX) >= abs(userAlignY)) {
-                        when {
-                            userAlignX > 0.08f -> if (isIndonesian) "Geser HP ke kanan" else "Move your phone right"
-                            userAlignX < -0.08f -> if (isIndonesian) "Geser HP ke kiri" else "Move your phone left"
-                            else -> if (isIndonesian) "Arahkan ke lingkaran berwarna" else "Aim at the colored ring"
+                    val isSkyGoal = result?.sceneCategory == SceneCategory.SKY ||
+                        result?.rule == CompositionRule.HORIZON_LOW_SKY
+                    val needRight = userAlignX > 0.045f
+                    val needLeft = userAlignX < -0.045f
+                    val needUp = userAlignY < -0.045f
+                    val needDown = userAlignY > 0.045f
+                    val bothAxes = abs(userAlignX) > 0.11f && abs(userAlignY) > 0.11f
+                    val dirCue = when {
+                        bothAxes && needRight && needUp ->
+                            if (isIndonesian) "Geser kanan & dongakkan ke atas" else "Pan right & tilt up"
+                        bothAxes && needLeft && needUp ->
+                            if (isIndonesian) "Geser kiri & dongakkan ke atas" else "Pan left & tilt up"
+                        bothAxes && needRight && needDown ->
+                            if (isIndonesian) "Geser kanan & turunkan ke bawah" else "Pan right & tilt down"
+                        bothAxes && needLeft && needDown ->
+                            if (isIndonesian) "Geser kiri & turunkan ke bawah" else "Pan left & tilt down"
+                        abs(userAlignX) >= abs(userAlignY) -> when {
+                            needRight -> if (isIndonesian) "Geser HP ke kanan" else "Pan phone right"
+                            needLeft -> if (isIndonesian) "Geser HP ke kiri" else "Pan phone left"
+                            else -> if (isIndonesian) "Arahkan + ke dalam kotak kuning" else "Move + into the yellow frame"
                         }
-                    } else {
-                        when {
-                            userAlignY < -0.08f -> if (isIndonesian) "Arahkan sedikit ke atas" else "Tilt your phone up"
-                            userAlignY > 0.08f -> if (isIndonesian) "Arahkan sedikit ke bawah" else "Tilt your phone down"
-                            else -> if (isIndonesian) "Arahkan ke lingkaran berwarna" else "Aim at the colored ring"
+                        else -> when {
+                            needUp && isSkyGoal -> if (isIndonesian) "Dongakkan HP ke atas arah langit" else "Tilt phone up toward the sky"
+                            needUp -> if (isIndonesian) "Dongakkan HP ke atas" else "Tilt phone up"
+                            needDown -> if (isIndonesian) "Turunkan HP ke bawah" else "Tilt phone down"
+                            else -> if (isIndonesian) "Arahkan + ke dalam kotak kuning" else "Move + into the yellow frame"
                         }
                     }
                     "$dirCue$suffix"
@@ -1438,7 +1501,7 @@ fun AiViewfinderOverlay(
         ) {
             Row(
                 modifier = Modifier
-                    .padding(top = 12.dp, start = 12.dp, end = 48.dp)
+                    .padding(top = 12.dp, start = 12.dp, end = 12.dp)
                     .fillMaxWidth()
                     .adaptiveAiPill(active = aiState.stage == AiFlowStage.LOCKED, cornerRadius = 14.dp)
                     .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -1702,84 +1765,148 @@ fun AiViewfinderOverlay(
             }
         }
 
-        // 4. STAGE 2: Smooth Pro-Photographer Target Alignment Guide
+        // 4. STAGE 2: Framed-Style Thick Yellow Rounded Crop-Box Target Alignment Guide
         AnimatedVisibility(
             visible = aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null,
-            enter = fadeIn(tween(420, easing = SmoothMorphEasing)) +
-                scaleIn(tween(460, easing = SmoothMorphEasing), initialScale = 0.92f),
-            exit = fadeOut(tween(240, easing = SmoothMorphEasing)),
+            enter = fadeIn(tween(340, easing = SmoothMorphEasing)) +
+                scaleIn(tween(380, easing = SmoothMorphEasing), initialScale = 0.94f),
+            exit = fadeOut(tween(220, easing = SmoothMorphEasing)),
             modifier = Modifier.fillMaxSize()
         ) {
+            // Silky critically-damped spring (high stiffness + 0.94 damping = 60/120fps buttery glide, zero bounce)
             val animXState = animateFloatAsState(
                 targetValue = alignNormX,
-                animationSpec = spring(stiffness = 155f, dampingRatio = 0.88f),
+                animationSpec = spring(stiffness = 280f, dampingRatio = 0.94f),
                 label = "align_x"
             )
             val animYState = animateFloatAsState(
                 targetValue = alignNormY,
-                animationSpec = spring(stiffness = 155f, dampingRatio = 0.88f),
+                animationSpec = spring(stiffness = 280f, dampingRatio = 0.94f),
                 label = "align_y"
             )
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                // Exact reference-video (1000235068.mp4 00:01-00:03) aiming geometry:
-                // White 4-point star crosshair stays FIXED at center (0.5, 0.5) representing camera aim,
-                // while the glowing Colored Ring floats in the direction of the winning composition & glides into the star!
-                val cx0 = size.width * 0.5f
-                val cy0 = size.height * 0.5f
-                val maxTravelX = size.width * 0.34f
-                val maxTravelY = size.height * 0.28f
+            val boxZoomFrac = (1f / (result?.suggestedZoom ?: 2.0f).coerceIn(1.35f, 3.8f)).coerceIn(0.24f, 0.56f)
+            Box(modifier = Modifier.fillMaxSize()) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val cx0 = size.width * 0.5f
+                    val cy0 = size.height * 0.5f
 
-                // Subtle 3x3 photographer reference grid in Stage 2
-                val gridCol = Color.White.copy(alpha = 0.14f)
-                val gStroke = 1.dp.toPx()
-                drawLine(gridCol, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), gStroke)
-                drawLine(gridCol, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), gStroke)
-                drawLine(gridCol, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), gStroke)
-                drawLine(gridCol, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), gStroke)
+                    // Subtle 3x3 photographer reference grid in Stage 2
+                    val gridCol = Color.White.copy(alpha = 0.14f)
+                    val gStroke = 1.dp.toPx()
+                    drawLine(gridCol, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), gStroke)
+                    drawLine(gridCol, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), gStroke)
+                    drawLine(gridCol, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), gStroke)
+                    drawLine(gridCol, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), gStroke)
 
-                val ringCx = (cx0 + animXState.value * maxTravelX).coerceIn(32.dp.toPx(), size.width - 32.dp.toPx())
-                val ringCy = (cy0 + animYState.value * maxTravelY).coerceIn(96.dp.toPx(), size.height - 72.dp.toPx())
+                    // Thick yellow rounded 3:4 crop frame matching final zoomed composition (Framed style)
+                    val boxW = (size.width * boxZoomFrac).coerceIn(82.dp.toPx(), size.width * 0.62f)
+                    val boxH = (size.height * boxZoomFrac).coerceIn(104.dp.toPx(), size.height * 0.62f)
+                    val halfW = boxW * 0.5f
+                    val halfH = boxH * 0.5f
 
-                if (!isInsideTarget) {
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.50f),
-                        start = Offset(cx0, cy0),
-                        end = Offset(ringCx, ringCy),
-                        strokeWidth = 1.4.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 7f)),
-                        cap = StrokeCap.Round
+                    // True 1:1 world-locked screen coordinates (never shrunk short!)
+                    val boxCx = (cx0 + animXState.value * size.width)
+                        .coerceIn(halfW + 10.dp.toPx(), size.width - halfW - 10.dp.toPx())
+                    val boxCy = (cy0 + animYState.value * size.height)
+                        .coerceIn(halfH + 68.dp.toPx(), size.height - halfH - 28.dp.toPx())
+
+                    val frameColor = if (isInsideTarget) LevelGreen else AccentYellow
+                    val cornerPx = 14.dp.toPx()
+                    val topLeft = Offset(boxCx - halfW, boxCy - halfH)
+                    val boxSize = Size(boxW, boxH)
+
+                    // Dashed golden guide line connecting center '+' crosshair to the yellow frame center
+                    if (!isInsideTarget) {
+                        drawLine(
+                            color = AccentYellow.copy(alpha = 0.78f),
+                            start = Offset(cx0, cy0),
+                            end = Offset(boxCx, boxCy),
+                            strokeWidth = 2.0.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f)),
+                            cap = StrokeCap.Round
+                        )
+                        // Small target center dot inside the yellow frame
+                        drawCircle(
+                            color = AccentYellow.copy(alpha = 0.85f),
+                            radius = 3.5.dp.toPx(),
+                            center = Offset(boxCx, boxCy)
+                        )
+                    }
+
+                    // Soft warm outer glow halo around the yellow frame
+                    drawRoundRect(
+                        color = frameColor.copy(alpha = if (isInsideTarget) 0.36f else 0.24f),
+                        topLeft = Offset(topLeft.x - 3.dp.toPx(), topLeft.y - 3.dp.toPx()),
+                        size = Size(boxW + 6.dp.toPx(), boxH + 6.dp.toPx()),
+                        cornerRadius = CornerRadius(cornerPx + 2.dp.toPx(), cornerPx + 2.dp.toPx()),
+                        style = Stroke(width = 9.dp.toPx())
                     )
+
+                    // Subtle translucent fill when locked inside the frame
+                    if (isInsideTarget) {
+                        drawRoundRect(
+                            color = LevelGreen.copy(alpha = 0.12f),
+                            topLeft = topLeft,
+                            size = boxSize,
+                            cornerRadius = CornerRadius(cornerPx, cornerPx)
+                        )
+                    }
+
+                    // Main thick crisp yellow (or green when locked) rounded frame border
+                    drawRoundRect(
+                        color = frameColor,
+                        topLeft = topLeft,
+                        size = boxSize,
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        style = Stroke(width = if (isInsideTarget) 4.6.dp.toPx() else 4.2.dp.toPx())
+                    )
+
+                    // Fixed center '+' crosshair (yellow while aiming, turns vivid green when inside frame)
+                    val crossLen = 11.dp.toPx()
+                    val crossCol = if (isInsideTarget) LevelGreen else AccentYellow
+                    drawLine(crossCol, Offset(cx0 - crossLen, cy0), Offset(cx0 + crossLen, cy0), 2.5.dp.toPx(), StrokeCap.Round)
+                    drawLine(crossCol, Offset(cx0, cy0 - crossLen), Offset(cx0, cy0 + crossLen), 2.5.dp.toPx(), StrokeCap.Round)
                 }
 
-                // Glowing Colored Ring (matches 00:01-00:03; morphs seamlessly into Phase 1 center orb on lock!)
-                val ringRadius = if (isInsideTarget) 22.dp.toPx() else 18.dp.toPx()
-                drawCircle(
-                    brush = LockGlowBrush,
-                    radius = ringRadius + 5.dp.toPx(),
-                    center = Offset(ringCx, ringCy),
-                    style = Stroke(width = 6.dp.toPx()),
-                    alpha = if (isInsideTarget) 0.52f else 0.28f
-                )
-                drawCircle(
-                    brush = LockGlowBrush,
-                    radius = ringRadius,
-                    center = Offset(ringCx, ringCy),
-                    style = Stroke(width = if (isInsideTarget) 3.6.dp.toPx() else 3.0.dp.toPx())
-                )
-                if (isInsideTarget) {
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.22f),
-                        radius = ringRadius - 2.dp.toPx(),
-                        center = Offset(ringCx, ringCy)
+                // Compact subject caption pill anchored smoothly below the moving yellow frame
+                val labelText = result?.let {
+                    val mm = (23f * it.suggestedZoom + 0.5f).toInt().coerceAtLeast(23)
+                    "${it.subject} • ${mm}mm"
+                }.orEmpty()
+                if (labelText.isNotBlank()) {
+                    val boxHFrac = boxZoomFrac.coerceIn(0.24f, 0.56f)
+                    val rawCenterYFrac = (0.5f + animYState.value).coerceIn(boxHFrac * 0.5f + 0.14f, 1f - boxHFrac * 0.5f - 0.06f)
+                    val rawCenterXFrac = (0.5f + animXState.value).coerceIn(0.24f, 0.76f)
+                    val labelYFrac = (rawCenterYFrac + boxHFrac * 0.5f + 0.025f).coerceAtMost(0.92f)
+                    val labelRot by animateFloatAsState(
+                        targetValue = -levelState.orientationSnapDeg.toFloat(),
+                        animationSpec = spring(stiffness = 220f, dampingRatio = 0.85f),
+                        label = "frame_label_rot"
                     )
+                    Box(
+                        modifier = Modifier
+                            .offset(
+                                x = containerW * (rawCenterXFrac - 0.24f),
+                                y = containerH * labelYFrac
+                            )
+                            .width(containerW * 0.48f)
+                            .graphicsLayer { rotationZ = labelRot },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = labelText,
+                            color = if (isInsideTarget) LevelGreen else AccentYellow,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.Black.copy(alpha = 0.58f))
+                                .padding(horizontal = 9.dp, vertical = 3.dp)
+                        )
+                    }
                 }
-
-                // Fixed center white 4-point star/crosshair (camera aim reticle)
-                val crossLen = 10.dp.toPx()
-                val crossCol = if (isInsideTarget) LevelGreen else Color.White
-                drawLine(crossCol, Offset(cx0 - crossLen, cy0), Offset(cx0 + crossLen, cy0), 2.2.dp.toPx(), StrokeCap.Round)
-                drawLine(crossCol, Offset(cx0, cy0 - crossLen), Offset(cx0, cy0 + crossLen), 2.2.dp.toPx(), StrokeCap.Round)
-                drawCircle(color = crossCol, radius = 2.8.dp.toPx(), center = Offset(cx0, cy0))
             }
         }
 
@@ -1811,7 +1938,7 @@ fun AiViewfinderOverlay(
                 exit = fadeOut(tween(260, easing = ExpoOutEasing)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 14.dp, start = 14.dp, end = 48.dp)
+                    .padding(top = 12.dp, start = 12.dp, end = 12.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -1829,7 +1956,7 @@ fun AiViewfinderOverlay(
                             ),
                             shape = RoundedCornerShape(16.dp)
                         )
-                        .padding(horizontal = 13.dp, vertical = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(
                         text = cardDescription,
@@ -1837,7 +1964,7 @@ fun AiViewfinderOverlay(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         lineHeight = 16.sp,
-                        maxLines = 3,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1853,7 +1980,7 @@ fun AiViewfinderOverlay(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 166.dp, bottom = 10.dp)
+                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(6.dp),

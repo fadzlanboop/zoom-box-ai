@@ -766,6 +766,38 @@ class CameraViewModel @JvmOverloads constructor(
             prefsRepo.saveActiveExtension(CaptureExtension.NONE) }
     }
 
+    /**
+     * Direct lens selector for Framed-style zoom pill (.5x / 1x / 2x / 3x / 5x).
+     * Switches physical lens role cleanly when needed, otherwise updates digital zoom directly.
+     */
+    fun selectLensRole(role: LensRole, targetZoom: Float = 1.0f) {
+        if (_isFrontCamera.value) return
+        val catalog = lensCatalogResult
+        val supported = when (role) {
+            LensRole.ULTRA_WIDE -> catalog?.ultraWide != null
+            LensRole.PRIMARY -> catalog?.primary != null
+            LensRole.TELE -> catalog?.tele != null
+        }
+        val finalRole = if (supported) role else LensRole.PRIMARY
+        if (_selectedLensRole.value != finalRole) {
+            _selectedLensRole.value = finalRole
+            viewModelScope.launch { prefsRepo.saveSelectedLensRole(finalRole) }
+            _lensSwitchTrigger.value = _lensSwitchTrigger.value + 1
+            _digitalZoomRatio.value = if (finalRole == LensRole.PRIMARY) targetZoom.coerceIn(1.0f, 8.0f) else 1.0f
+            recalculateState()
+            refreshRawAvailabilityForCurrentLens()
+            _extensionsProbeDone.value = false
+            _availableExtensions.value = setOf(CaptureExtension.NONE)
+            _activeExtension.value = CaptureExtension.NONE
+            viewModelScope.launch {
+                prefsRepo.saveAiHdrEnabled(true)
+                prefsRepo.saveActiveExtension(CaptureExtension.NONE)
+            }
+        } else if (finalRole == LensRole.PRIMARY) {
+            setZoom(targetZoom.coerceIn(1.0f, 8.0f))
+        }
+    }
+
     private fun recalculateState() {
         // Front camera is single-lens; back-camera focal / box-scale / role
         // state is meaningless there. Short-circuit prevents an earlier

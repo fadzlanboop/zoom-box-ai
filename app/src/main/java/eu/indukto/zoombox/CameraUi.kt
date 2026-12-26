@@ -104,6 +104,17 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.FilterVintage
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.RateReview
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -181,6 +192,7 @@ import eu.indukto.zoombox.ui.theme.UiChrome
 import eu.indukto.zoombox.ui.theme.UiStyle
 import kotlin.time.Duration.Companion.milliseconds
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -2683,7 +2695,7 @@ fun CameraActiveScreen(
         androidx.compose.runtime.DisposableEffect(subjectTracker) {
             onDispose { subjectTracker.close() }
         }
-        val levelState by rememberLevelState(enabled = aiFramingState.stage != AiFlowStage.IDLE || aiFramingState.showInfoDialog)
+        val levelState by rememberLevelState(enabled = true)
         val loadGhostUri: (android.net.Uri?) -> Unit = { uri ->
             if (uri != null) {
                 aiScope.launch(Dispatchers.IO) {
@@ -2880,16 +2892,28 @@ fun CameraActiveScreen(
                                     val newSubs = framing.subjects.toMutableList().apply { this[selIdx] = updatedSub }
                                     framing.copy(
                                         subjects = newSubs,
-                                        anchorYaw = levelState.yawDegrees,
-                                        anchorPitch = levelState.pitchDegrees
+                                        anchorYaw = snapYaw,
+                                        anchorPitch = snapPitch
                                     )
                                 } else {
                                     framing.copy(
-                                        anchorYaw = levelState.yawDegrees,
-                                        anchorPitch = levelState.pitchDegrees
+                                        anchorYaw = snapYaw,
+                                        anchorPitch = snapPitch
                                     )
                                 }
-                                runCatching { subjectTracker.initialize(snap, anchoredFraming.box) }
+                                // Open scenic scenes (SKY / LANDSCAPE without explicit user tap) have no discrete
+                                // patch to track visually; use pure 1:1 real-FOV gyroscope so tilting up toward
+                                // the sky or panning across a landscape is NEVER hijacked by noisy patch drift!
+                                // Static world scenes (SKY, LANDSCAPE, TREE_ARCH without explicit user tap)
+                                // use pure 3D world-locked Game Gyro so the yellow frame NEVER jumps or switches targets!
+                                val isOpenScenicGyroOnly = tapped == null && anchoredFraming.sceneCategory in setOf(
+                                    eu.indukto.zoombox.ai.SceneCategory.SKY,
+                                    eu.indukto.zoombox.ai.SceneCategory.LANDSCAPE,
+                                    eu.indukto.zoombox.ai.SceneCategory.TREE_ARCH
+                                )
+                                if (!isOpenScenicGyroOnly) {
+                                    runCatching { subjectTracker.initialize(snap, anchoredFraming.box) }
+                                }
                                 if (aiFramingState.soundFxEnabled) {
                                     aiScope.launch { AiSoundFx.playTick() }
                                 }
@@ -2901,10 +2925,10 @@ fun CameraActiveScreen(
                                 aiFramingState = aiFramingState.copy(
                                     stage = AiFlowStage.ALIGN_CAMERA,
                                     result = anchoredFraming,
-                                    trackedCenterX = anchoredFraming.box.centerX,
-                                    trackedCenterY = anchoredFraming.box.centerY,
-                                    trackedWidth = anchoredFraming.box.width,
-                                    trackedHeight = anchoredFraming.box.height,
+                                    trackedCenterX = if (isOpenScenicGyroOnly) null else anchoredFraming.box.centerX,
+                                    trackedCenterY = if (isOpenScenicGyroOnly) null else anchoredFraming.box.centerY,
+                                    trackedWidth = if (isOpenScenicGyroOnly) null else anchoredFraming.box.width,
+                                    trackedHeight = if (isOpenScenicGyroOnly) null else anchoredFraming.box.height,
                                     error = null,
                                     showBoxOverlay = true,
                                     tappedPoint = null
@@ -3004,6 +3028,11 @@ fun CameraActiveScreen(
             if (aiFramingState.stage != AiFlowStage.ALIGN_CAMERA) {
                 return@LaunchedEffect
             }
+            // Skip visual patch-tracking for pure-gyro open scenic scenes (trackedCenterX == null)
+            // so sky/sunset/landscape alignment follows exact 1:1 real-FOV gyroscope cleanly.
+            if (aiFramingState.trackedCenterX == null || aiFramingState.trackedCenterY == null) {
+                return@LaunchedEffect
+            }
             val initialAiZoom = viewModel.digitalZoomRatio.value.coerceIn(1.25f, 4.2f)
             var lastAutoZoom = initialAiZoom
             var userOverrodeZoom = false
@@ -3014,10 +3043,20 @@ fun CameraActiveScreen(
                 val tracked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     runCatching { subjectTracker.track(liveSnap) }.getOrNull()
                 }
-                if (tracked != null) {
+                // Anti-jump visual tracking: require rock-solid confidence (>= 0.78f) AND reject
+                // sudden outlier jumps (> 0.14f from current position) so the yellow frame NEVER teleports
+                // to a wrong object; blend smoothly (alpha = 0.22f) for silky zero-jitter tracking!
+                val prevTx = aiFramingState.trackedCenterX
+                val prevTy = aiFramingState.trackedCenterY
+                val jumpDist = if (tracked != null && prevTx != null && prevTy != null) {
+                    kotlin.math.hypot((tracked.centerX - prevTx).toDouble(), (tracked.centerY - prevTy).toDouble()).toFloat()
+                } else 0f
+                if (tracked != null && tracked.confidence >= 0.78f && jumpDist <= 0.14f) {
+                    val smoothTx = if (prevTx != null) prevTx + (tracked.centerX - prevTx) * 0.22f else tracked.centerX
+                    val smoothTy = if (prevTy != null) prevTy + (tracked.centerY - prevTy) * 0.22f else tracked.centerY
                     aiFramingState = aiFramingState.copy(
-                        trackedCenterX = tracked.centerX,
-                        trackedCenterY = tracked.centerY,
+                        trackedCenterX = smoothTx,
+                        trackedCenterY = smoothTy,
                         trackedWidth = tracked.boxWidth,
                         trackedHeight = tracked.boxHeight
                     )
@@ -3259,35 +3298,135 @@ fun CameraActiveScreen(
             )
         }
 
-        // Framed-style Clean Black Header Bar (uses empty black area above viewfinder)
-        AiTopStatusBar(
-            aiState = aiFramingState,
-            levelState = levelState,
+        // ── Framed-Style Minimalist Top Bar (3:4 v on left; Flash, Film Look, ••• on right) ──
+        var showFeatureHubSheet by remember { mutableStateOf(false) }
+        var showPresetPicker by remember { mutableStateOf(false) }
+        val activeLookIdTop by viewModel.activeLookId.collectAsState()
+        Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .statusBarsPadding(),
-            onAlignedLock = {
-                val cur = aiFramingState.result ?: return@AiTopStatusBar
-                applyAiRecommendation(cur)
-            },
-            onCycleIntent = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                val next = when (aiFramingState.intent) {
-                    AiCompositionIntent.AUTO -> AiCompositionIntent.PERSON
-                    AiCompositionIntent.PERSON -> AiCompositionIntent.BACKGROUND
-                    AiCompositionIntent.BACKGROUND -> AiCompositionIntent.AUTO
-                }
-                aiFramingState = aiFramingState.copy(intent = next)
-            },
-            onOpenInfo = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                aiFramingState = aiFramingState.copy(showInfoDialog = true)
-            },
-            onOpenSettings = {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                onOpenSettings()
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .height(48.dp)
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Left: Clean Aspect Ratio selector (3:4 v)
+            val ratioDisplay = when (aspectRatio) {
+                AspectRatio.RATIO_4_3 -> "3:4"
+                AspectRatio.RATIO_3_2 -> "2:3"
+                AspectRatio.RATIO_16_9 -> "9:16"
+                AspectRatio.RATIO_1_1 -> "1:1"
             }
-        )
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val entries = AspectRatio.entries
+                        val nextIdx = (entries.indexOf(aspectRatio) + 1) % entries.size
+                        viewModel.setAspectRatio(entries[nextIdx])
+                    }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AspectRatio,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.88f),
+                    modifier = Modifier.size(16.dp).rotate(animatedControlAngle)
+                )
+                Text(
+                    text = ratioDisplay,
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.65f),
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+
+            // Right: 4 ultra-clean icons — Grid 3x3, Flash, Film Look, and ••• Feature Hub
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.toggleGridLines()
+                    },
+                    modifier = Modifier.size(36.dp).testTag("grid_overlay_button")
+                ) {
+                    Icon(
+                        imageVector = if (showGridLines) Icons.Rounded.GridOn else Icons.Rounded.GridOff,
+                        contentDescription = stringResource(R.string.grid_label),
+                        tint = if (showGridLines) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.84f),
+                        modifier = Modifier.size(20.dp).rotate(animatedControlAngle)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.toggleFlash()
+                    },
+                    modifier = Modifier.size(38.dp).testTag("flash_toggle_button")
+                ) {
+                    Icon(
+                        imageVector = when (flashMode) {
+                            0 -> Icons.Rounded.FlashAuto
+                            1 -> Icons.Rounded.FlashOn
+                            else -> Icons.Rounded.FlashOff
+                        },
+                        contentDescription = stringResource(R.string.flash_label),
+                        tint = if (flashMode == 2) Color.White.copy(alpha = 0.88f) else Color(0xFFFFD60A),
+                        modifier = Modifier.size(21.dp).rotate(animatedControlAngle)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        showPresetPicker = true
+                    },
+                    modifier = Modifier.size(38.dp).testTag("preset_picker_button")
+                ) {
+                    val hasCustomLook = activeLookIdTop != "normal" && activeLookIdTop != "standard"
+                    Icon(
+                        imageVector = Icons.Rounded.FilterVintage,
+                        contentDescription = "Film Look",
+                        tint = if (hasCustomLook) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier.size(21.dp).rotate(animatedControlAngle)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showFeatureHubSheet = true
+                    },
+                    modifier = Modifier.size(38.dp).testTag("feature_hub_button")
+                ) {
+                    val hasActiveProTool = aiFramingState.autoShutterEnabled ||
+                        ghostState.bitmap != null ||
+                        showTempSlider ||
+                        showExpSlider
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "Fitur & Pro",
+                        tint = if (hasActiveProTool) Color(0xFFFFD60A) else Color.White,
+                        modifier = Modifier.size(23.dp).rotate(animatedControlAngle)
+                    )
+                }
+            }
+        }
 
         // Interactive 4-stage Kapi-inspired Square AI Overlay
         AiViewfinderOverlay(
@@ -3597,97 +3736,41 @@ fun CameraActiveScreen(
         // rendered content to (vfTop + vfHeight - spec offset) so the bubble
         // sits ~10dp above the viewfinder bottom edge per the Figma
         // `control-bubble` block (top 61.38%, bottom reserve 31.69%).
+        // Framed-style sleek zoom pill inside bottom of viewfinder (or WB/EV pro slider when opened from •••)
         val morphDensity = LocalDensity.current
         val vfBottomPx = with(morphDensity) { (vfTop + vfHeight).roundToPx() }
-        val screenHeightPx = with(morphDensity) { maxHeight.roundToPx() }
-        val deckReservePx = with(morphDensity) { 218.dp.roundToPx() }
-        val minBelowVfGapPx = with(morphDensity) { 10.dp.roundToPx() }
-        val maxBubbleBottomPx = (screenHeightPx - deckReservePx).coerceAtLeast(vfBottomPx + minBelowVfGapPx)
+        val hideZoomPillForAi = aiFramingState.stage in setOf(
+            AiFlowStage.SCANNING,
+            AiFlowStage.ALIGN_CAMERA,
+            AiFlowStage.DRAW_YOUR_FRAME
+        )
         Box(
             modifier = Modifier
                 .layout { measurable, constraints ->
                     val placeable = measurable.measure(constraints)
                     layout(constraints.maxWidth, placeable.height) {
                         val centerX = (constraints.maxWidth - placeable.width) / 2
-                        val availableGap = (maxBubbleBottomPx - vfBottomPx).coerceAtLeast(0)
-                        val idealTop = if (availableGap >= placeable.height + minBelowVfGapPx) {
-                            // Center cleanly in the black space between viewfinder and AI strip
-                            vfBottomPx + (availableGap - placeable.height) / 2
-                        } else {
-                            // Compact screen fallback: keep clear of AI strip bottom deck
-                            (maxBubbleBottomPx - placeable.height).coerceAtLeast(vfBottomPx - placeable.height / 2)
-                        }
-                        placeable.place(
-                            x = centerX,
-                            y = idealTop
-                        )
+                        val marginPx = with(morphDensity) { 12.dp.roundToPx() }
+                        val yPos = (vfBottomPx - placeable.height - marginPx).coerceAtLeast(0)
+                        placeable.place(x = centerX, y = yPos)
                     }
                 },
             contentAlignment = Alignment.BottomCenter
         ) {
-            val morphMode: MorphMode = when {
-                showTempSlider -> MorphMode.COLOR
-                showExpSlider  -> MorphMode.EXPOSURE
-                else           -> MorphMode.BUBBLE
-            }
-            AnimatedContent(
-                targetState = morphMode,
-                // Drop fillMaxWidth so SizeTransform can actually interpolate
-                // the slot's width during the morph. With fillMaxWidth on both
-                // states, the slot was already screen-wide on both sides and the
-                // size animation had nothing to interpolate — the morph just
-                // snapped. With wrap-content here the slot grows from bubble width
-                // (~180 dp) to panel width (300 dp) and the size animation reads.
-                contentAlignment = Alignment.BottomCenter,
-                transitionSpec = {
-                    // Seamless enlarge: the incoming surface scales up from the
-                    // bubble's bottom-center anchor while fading in, the
-                    // outgoing one shrinks slightly and fades out fast, and
-                    // SizeTransform grows the slot on the same curve — so the
-                    // bubble reads as enlarging into the panel (and melting
-                    // back on close) instead of cross-dissolving. EaseInOutCubic
-                    // matches the splash reveal curve used elsewhere.
-                    val morphEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
-                    val pivot = TransformOrigin(0.5f, 1f)
-                    val expanding = targetState != MorphMode.BUBBLE
-                    val enterScale = if (expanding) 0.84f else 0.92f
-                    val enterDuration = if (expanding) 460 else 360
-                    ContentTransform(
-                        targetContentEnter = fadeIn(
-                            tween(enterDuration, easing = morphEasing)
-                        ) + scaleIn(
-                            tween(enterDuration, easing = morphEasing),
-                            initialScale = enterScale,
-                            transformOrigin = pivot
-                        ),
-                        initialContentExit = fadeOut(
-                            tween(260, easing = morphEasing)
-                        ) + scaleOut(
-                            tween(260, easing = morphEasing),
-                            targetScale = 0.90f,
-                            transformOrigin = pivot
-                        ),
-                        sizeTransform = SizeTransform(
-                            clip = false,
-                            sizeAnimationSpec = { _, _ ->
-                                tween<IntSize>(460, easing = morphEasing)
-                            }
-                        )
-                    )
-                },
-                label = "bubble_panel_morph"
-            ) { mode ->
-                when (mode) {
-                    MorphMode.BUBBLE -> LiveBubbleRow(
-                        viewModel = viewModel,
-                        hazeState = hazeState,
-                        effectiveFocalLength = effectiveFocalLength,
-                        isFrontCamera = isFrontCamera,
-                        controlAngle = animatedControlAngle
-                    )
-                    MorphMode.COLOR -> LiveColorPanel(viewModel = viewModel, hazeState = hazeState)
-                    MorphMode.EXPOSURE -> LiveExposurePanel(viewModel = viewModel, hazeState = hazeState)
-                }
+            when {
+                showTempSlider -> LiveColorPanel(viewModel = viewModel, hazeState = hazeState)
+                showExpSlider -> LiveExposurePanel(viewModel = viewModel, hazeState = hazeState)
+                !hideZoomPillForAi -> FramedZoomPillBar(
+                    viewModel = viewModel,
+                    selectedLensRole = selectedLensRole,
+                    isFrontCamera = isFrontCamera,
+                    hasUltraWide = viewModel.lensCatalogResult?.ultraWide != null,
+                    controlAngle = animatedControlAngle,
+                    onFlipCamera = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.toggleCamera()
+                    }
+                )
             }
         }
 
@@ -3713,7 +3796,7 @@ fun CameraActiveScreen(
         val activeLookId by viewModel.activeLookId.collectAsState()
         val lookCatalog by viewModel.lookCatalog.collectAsState()
         val selfTimerMode by viewModel.selfTimerMode.collectAsState()
-        var showPresetPicker by remember { mutableStateOf(false) }
+
         // Rotation-safe pending delete lives in the ViewModel (a local
         // remember used to drop the dialog on rotation).
         val pendingDelete by viewModel.pendingDelete.collectAsState()
@@ -3955,9 +4038,13 @@ fun CameraActiveScreen(
         // Spec `bottom-deck`: top 72.77%; `deck-surface` top 78.4% (both black).
         // Smart Auto-Shutter: when AI is LOCKED, Auto-Shutter is ON, and hand is steady for ~900ms,
         // animate a clean progress arc around the shutter button and capture automatically once!
+        var autoShutterFiredForResult by remember(aiFramingState.result, aiFramingState.stage) {
+            mutableStateOf(false)
+        }
         androidx.compose.runtime.LaunchedEffect(
             aiFramingState.stage,
             aiFramingState.autoShutterEnabled,
+            aiFramingState.result?.selectedAngleIndex,
             levelState.isHandSteady,
             captureInFlight,
             timerCountdown,
@@ -3965,16 +4052,31 @@ fun CameraActiveScreen(
         ) {
             if (aiFramingState.stage == AiFlowStage.LOCKED &&
                 aiFramingState.autoShutterEnabled &&
+                !autoShutterFiredForResult &&
                 levelState.isHandSteady &&
                 !captureInFlight &&
                 timerCountdown < 0 &&
                 !screenFlashActive
             ) {
-                val steps = 18
+                // 1. Wait until the AI zoom animation fully reaches its target focal length (max 1.2s)
+                val targetZoom = (aiFramingState.result?.activeAngle?.zoom ?: viewModel.digitalZoomRatio.value)
+                    .coerceIn(1.0f, 8.0f)
+                var waitedMs = 0L
+                while (waitedMs < 1200L) {
+                    val liveZoom = viewModel.digitalZoomRatio.value
+                    if (kotlin.math.abs(liveZoom - targetZoom) <= 0.08f && waitedMs >= 420L) break
+                    kotlinx.coroutines.delay(40L)
+                    waitedMs += 40L
+                }
+                // 2. Allow camera AF/AE & LOCKED card reveal to settle sharply after zoom completes
+                kotlinx.coroutines.delay(550L)
+                // 3. Smooth 1.0s circular countdown arc around shutter button
+                val steps = 20
                 for (step in 1..steps) {
                     kotlinx.coroutines.delay(50L)
                     aiFramingState = aiFramingState.copy(autoShutterProgress = step.toFloat() / steps.toFloat())
                 }
+                autoShutterFiredForResult = true
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 aiFramingState = aiFramingState.copy(autoShutterProgress = 0f)
                 requestCapture()
@@ -3983,17 +4085,18 @@ fun CameraActiveScreen(
             }
         }
 
+        // ── Framed-Style Serene Minimalist Bottom Deck ─────────────────────────────
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .background(Color.Black)
                 .navigationBarsPadding()
-                .padding(bottom = 18.dp, top = 0.dp),
+                .padding(top = 8.dp, bottom = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(0.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // ── Live Pose Selector Strip (only when Pose toggled, sits cleanly in black bar) ──
+            // Optional Pose Selector Strip (only visible when user taps Pose icon)
             if (aiFramingState.showPoseStrip) {
                 AiPoseSelectorStrip(
                     activePoseIndex = aiFramingState.activePoseIndex,
@@ -4008,174 +4111,200 @@ fun CameraActiveScreen(
                 )
             }
 
-            // ── Framed-Style Clean Single-Row AI Studio Strip (in black area above aux row) ──
-            AiBottomActionDeckStrip(
-                aiState = aiFramingState,
-                hasGhost = ghostState.bitmap != null,
-                hasCapturedPhoto = capturedPhotos.isNotEmpty(),
-                onAnalyzeClick = triggerAiAnalyze,
-                onYourFrameClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    val nextStage = if (aiFramingState.stage == AiFlowStage.DRAW_YOUR_FRAME) {
-                        AiFlowStage.IDLE
-                    } else {
-                        AiFlowStage.DRAW_YOUR_FRAME
-                    }
-                    aiFramingState = aiFramingState.copy(stage = nextStage, showPoseStrip = false)
-                },
-                onPickSubjectClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    val nextStage = if (aiFramingState.stage == AiFlowStage.PICK_SUBJECT) {
-                        AiFlowStage.IDLE
-                    } else {
-                        AiFlowStage.PICK_SUBJECT
-                    }
-                    aiFramingState = aiFramingState.copy(stage = nextStage, showPoseStrip = false)
-                },
-                onPoseClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    val opening = !aiFramingState.showPoseStrip
-                    aiFramingState = aiFramingState.copy(
-                        showPoseStrip = opening,
-                        activePoseIndex = if (opening && aiFramingState.activePoseIndex < 0) {
-                            if (isFrontCamera) 10 else 0
-                        } else aiFramingState.activePoseIndex
-                    )
-                },
-                onToggleAutoShutter = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    aiFramingState = aiFramingState.copy(
-                        autoShutterEnabled = !aiFramingState.autoShutterEnabled,
-                        autoShutterProgress = 0f
-                    )
-                },
-                onGhostClick = {
-                    if (ghostState.bitmap != null) {
-                        ghostState = ghostState.copy(showControls = !ghostState.showControls)
-                    } else {
-                        launchGhostPicker()
-                    }
-                },
-                onReviewClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    aiFramingState = aiFramingState.copy(showReviewDialog = true)
-                }
+            // 1. Subtle micro hint line (Framed style)
+            val isIdHint = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+            val (hintText, hintColor) = when (aiFramingState.stage) {
+                AiFlowStage.SCANNING -> (if (isIdHint) "Menganalisis adegan..." else "Finding your shot...") to Color(0xFFFFD60A)
+                AiFlowStage.ALIGN_CAMERA -> (if (isIdHint) "Arahkan + ke dalam kotak kuning" else "Move + into the yellow frame") to Color(0xFFFFD60A)
+                AiFlowStage.LOCKED -> (if (isIdHint) "Bidikan siap — jepret sekarang" else "Shot framed — ready to capture") to Color(0xFF34C759)
+                AiFlowStage.DRAW_YOUR_FRAME -> (if (isIdHint) "Tarik kotak pada objek di layar" else "Draw a frame around your subject") to Color(0xFFFFD60A)
+                AiFlowStage.PICK_SUBJECT -> (if (isIdHint) "Ketuk objek yang ingin difoto" else "Tap the subject to frame") to Color(0xFFFFD60A)
+                else -> (if (isIdHint) "Ketuk ✨ untuk bidikan AI" else "Tap ✨ to scan a new scene") to Color.White.copy(alpha = 0.56f)
+            }
+            Text(
+                text = hintText,
+                color = hintColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
             )
 
-            // ── Row 1: Auxiliary Controls ──────────────────────────────
-            // Outer 56dp buttons centered above the 60dp gallery / 62dp
-            // preset tiles below (24/30 and 21/31 insets) → 26/24dp here.
-            // Tighter side insets also widen the inner gaps (SpaceBetween).
-            Row(
+            // 2. Thumb-Zone Ergonomic Utility Row:
+            //    Left: Auto Jepret | Center Capsule: [Timer • Pose • Your Frame] | Right: Pilih Objek
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 26.dp, end = 24.dp, top = 8.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 34.dp),
+                contentAlignment = Alignment.Center
             ) {
-                // Grid overlay toggle (liquid glass; amber glass when active)
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        viewModel.toggleGridLines()
-                    },
-                    colors = IconButtonDefaults.iconButtonColors(
-                        containerColor = Color.Transparent
-                    ),
-                    modifier = Modifier.size(50.dp).auxGlass(active = showGridLines).testTag("grid_overlay_button")
+                // Far Left (above Gallery): Auto Jepret quick toggle
+                val autoOn = aiFramingState.autoShutterEnabled
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(if (autoOn) Color(0xFFFFD60A).copy(alpha = 0.18f) else Color(0xFF161619))
+                        .border(
+                            width = 1.dp,
+                            color = if (autoOn) Color(0xFFFFD60A).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.12f),
+                            shape = CircleShape
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            aiFramingState = aiFramingState.copy(
+                                autoShutterEnabled = !aiFramingState.autoShutterEnabled,
+                                autoShutterProgress = 0f
+                            )
+                        }
+                        .testTag("auto_shutter_quick_button"),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (showGridLines) Icons.Rounded.GridOn else Icons.Rounded.GridOff,
-                        contentDescription = stringResource(R.string.grid_label),
-                        tint = if (showGridLines) Color(0xFFFBBF24) else Color.White,
-                        modifier = Modifier.size(22.dp).rotate(animatedControlAngle)
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = "Auto Jepret",
+                        tint = if (autoOn) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.86f),
+                        modifier = Modifier.size(20.dp).rotate(animatedControlAngle)
                     )
                 }
 
-                // Self-timer cycle button (liquid glass; amber glass on countdown)
-                Box(
+                // Center Capsule (above Shutter): Timer + Pose + Your Frame
+                Row(
                     modifier = Modifier
-                        .size(50.dp)
-                        .auxGlass(active = selfTimerMode != 0)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            viewModel.cycleSelfTimer()
-                        }
-                        .testTag("self_timer_button"),
-                    contentAlignment = Alignment.Center
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF161619))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (selfTimerMode == 0) {
+                    // Timer
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (selfTimerMode != 0) Color(0xFFFFD60A).copy(alpha = 0.18f) else Color.Transparent)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.cycleSelfTimer()
+                            }
+                            .testTag("self_timer_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selfTimerMode == 0) {
+                            Icon(
+                                imageVector = Icons.Rounded.Timer,
+                                contentDescription = stringResource(R.string.timer_off_label),
+                                tint = Color.White.copy(alpha = 0.86f),
+                                modifier = Modifier.size(19.dp).rotate(animatedControlAngle)
+                            )
+                        } else {
+                            Text(
+                                text = "${selfTimerMode}s",
+                                color = Color(0xFFFFD60A),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    // Pose Guide
+                    val poseActive = aiFramingState.showPoseStrip || aiFramingState.activePoseIndex >= 0
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (poseActive) Color(0xFFFFD60A).copy(alpha = 0.18f) else Color.Transparent)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val opening = !aiFramingState.showPoseStrip
+                                aiFramingState = aiFramingState.copy(
+                                    showPoseStrip = opening,
+                                    activePoseIndex = if (opening && aiFramingState.activePoseIndex < 0) {
+                                        if (isFrontCamera) 10 else 0
+                                    } else aiFramingState.activePoseIndex
+                                )
+                            }
+                            .testTag("pose_guide_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.Timer,
-                            contentDescription = stringResource(R.string.timer_off_label),
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp).rotate(animatedControlAngle)
+                            imageVector = Icons.Rounded.AccessibilityNew,
+                            contentDescription = "Pose",
+                            tint = if (poseActive) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.86f),
+                            modifier = Modifier.size(20.dp).rotate(animatedControlAngle)
                         )
-                    } else {
-                        Text(
-                            text = stringResource(R.string.self_timer_seconds, selfTimerMode),
-                            color = Color(0xFFFBBF24),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
+                    }
+
+                    // Your Frame (draw custom frame)
+                    val yourFrameActive = aiFramingState.stage == AiFlowStage.DRAW_YOUR_FRAME
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (yourFrameActive) Color(0xFFFFD60A).copy(alpha = 0.18f) else Color.Transparent)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val nextStage = if (yourFrameActive) AiFlowStage.IDLE else AiFlowStage.DRAW_YOUR_FRAME
+                                aiFramingState = aiFramingState.copy(stage = nextStage, showPoseStrip = false)
+                            }
+                            .testTag("your_frame_quick_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CropFree,
+                            contentDescription = "Your Frame",
+                            tint = if (yourFrameActive) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.86f),
+                            modifier = Modifier.size(19.dp).rotate(animatedControlAngle)
                         )
                     }
                 }
 
-                // Flash toggle (liquid glass; amber glass unless switched off).
-                // Auto uses the FlashAuto glyph which already carries its own
-                // "A" — no extra badge overlay.
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        viewModel.toggleFlash()
-                    },
-                    colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Transparent),
-                    modifier = Modifier.size(50.dp).auxGlass(active = flashMode != 2).testTag("flash_toggle_button")
+                // Far Right (above ✨ AI): Pilih Objek quick toggle
+                val pickActive = aiFramingState.stage == AiFlowStage.PICK_SUBJECT
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(if (pickActive) Color(0xFFFFD60A).copy(alpha = 0.18f) else Color(0xFF161619))
+                        .border(
+                            width = 1.dp,
+                            color = if (pickActive) Color(0xFFFFD60A).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.12f),
+                            shape = CircleShape
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val nextStage = if (pickActive) AiFlowStage.IDLE else AiFlowStage.PICK_SUBJECT
+                            aiFramingState = aiFramingState.copy(stage = nextStage, showPoseStrip = false)
+                        }
+                        .testTag("pick_subject_quick_button"),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = when (flashMode) {
-                            0 -> Icons.Rounded.FlashAuto
-                            1 -> Icons.Rounded.FlashOn
-                            else -> Icons.Rounded.FlashOff
-                        },
-                        contentDescription = stringResource(R.string.flash_label),
-                        tint = if (flashMode == 2) Color.White else Color(0xFFFBBF24),
-                        modifier = Modifier.size(22.dp).rotate(animatedControlAngle)
-                    )
-                }
-
-                // Camera flip (liquid glass)
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        viewModel.toggleCamera()
-                    },
-                    colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Transparent),
-                    modifier = Modifier.size(50.dp).auxGlass().testTag("camera_flip_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FlipCameraAndroid,
-                        contentDescription = stringResource(R.string.flip_camera_label),
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp).rotate(animatedControlAngle)
+                        imageVector = Icons.Rounded.CenterFocusStrong,
+                        contentDescription = "Pilih Objek",
+                        tint = if (pickActive) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.86f),
+                        modifier = Modifier.size(20.dp).rotate(animatedControlAngle)
                     )
                 }
             }
 
-            // ── Row 2: Primary Actions ─────────────────────────────────
-            // Spec `primary-row`: sides 6.11%/5.34% (~24dp/21dp on 393px).
+            // 3. Spacious Primary Row: Gallery (left), White Double-Ring Shutter (center), Gold ✨ AI (right)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 24.dp, end = 21.dp),
+                    .padding(horizontal = 32.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
-                // Left: last-captured thumbnail card with liquid-glass chrome.
+                // Left: Clean rounded-square Gallery thumbnail
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
-                        .size(60.dp)
-                        .deckGlass()
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF18181B))
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             if (capturedPhotos.isNotEmpty()) viewModel.setSelectedPhoto(capturedPhotos.first())
@@ -4188,34 +4317,32 @@ fun CameraActiveScreen(
                             painter = rememberAsyncImagePainter(model = capturedPhotos.first()),
                             contentDescription = stringResource(R.string.last_photo_label),
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                                .padding(6.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                            modifier = Modifier
+                                .fillMaxSize()
                                 .rotate(animatedControlAngle)
                         )
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.PhotoLibrary,
                             contentDescription = stringResource(R.string.no_photos_label),
-                            tint = Color.Gray,
-                            modifier = Modifier.size(22.dp).rotate(animatedControlAngle)
+                            tint = Color.White.copy(alpha = 0.45f),
+                            modifier = Modifier.size(21.dp).rotate(animatedControlAngle)
                         )
                     }
                 }
 
-                // Center: Shutter button — lights up luminous Amber/Gold when AI is LOCKED
-                // and draws a smooth circular countdown arc when Smart Auto-Shutter is firing!
+                // Center: Iconic Pure-White Double-Ring Shutter (turns warm gold on AI Lock)
                 val isAiLockedShutter = aiFramingState.stage == AiFlowStage.LOCKED && aiFramingState.showBoxOverlay
                 val shutterRingColor by animateColorAsState(
-                    targetValue = if (isAiLockedShutter) Color(0xFFFBBF24) else Color.White,
-                    animationSpec = tween(durationMillis = 260),
+                    targetValue = if (isAiLockedShutter) Color(0xFFFFD60A) else Color.White,
+                    animationSpec = tween(durationMillis = 240),
                     label = "shutter_ring_color"
                 )
                 Box(
                     modifier = Modifier
-                        .size(84.dp)
+                        .size(76.dp)
                         .background(Color.Black, CircleShape)
-                        .border(if (isAiLockedShutter) 4.5.dp else 4.dp, shutterRingColor, CircleShape)
+                        .border(if (isAiLockedShutter) 4.dp else 3.5.dp, shutterRingColor, CircleShape)
                         .padding(5.dp)
                         .testTag("shutter_button")
                         .clickable(enabled = !captureInFlight && timerCountdown < 0 && !screenFlashActive) {
@@ -4223,7 +4350,6 @@ fun CameraActiveScreen(
                             if (selfTimerMode == 0) {
                                 requestCapture()
                             } else {
-                                // Start countdown
                                 coroutineScope.launch {
                                     try {
                                         timerCountdown = selfTimerMode
@@ -4233,13 +4359,6 @@ fun CameraActiveScreen(
                                         }
                                         requestCapture()
                                     } finally {
-                                        // The shutter gate is `timerCountdown < 0`
-                                        // (button + volume keys), but the countdown
-                                        // decrements to exactly 0 — without this
-                                        // reset one self-timer shot permanently
-                                        // disabled the shutter until the camera
-                                        // screen was re-entered. finally also
-                                        // resets when the countdown is cancelled.
                                         timerCountdown = -1
                                     }
                                 }
@@ -4248,18 +4367,8 @@ fun CameraActiveScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     val s by animateFloatAsState(
-                        // drive off the press-not-processing signal so the
-                        // button snaps back the instant the camera hands
-                        // back the image, not after the bitmap decode /
-                        // LUT pipeline finishes. See `captureInFlight` /
-                        // `viewModel.beginCapture()` for timing.
-                        targetValue = if (captureInFlight) 0.82f else 1.0f,
-                        // Snappier than the previous spring(dampingRatio
-                        // = 0.55f) which had a long settle that read as
-                        // "mushy press". A 120 ms tween (default easing
-                        // = FastOutSlowInEasing) feels closer to a real
-                        // shutter button: fast down, fast back.
-                        animationSpec = tween(durationMillis = 240, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
+                        targetValue = if (captureInFlight) 0.84f else 1.0f,
+                        animationSpec = tween(durationMillis = 200, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
                         label = "shutter_scale"
                     )
                     Box(
@@ -4267,14 +4376,14 @@ fun CameraActiveScreen(
                             .fillMaxSize()
                             .scale(s)
                             .background(
-                                if (isAiLockedShutter) Color(0xFFF59E0B) else Color(0xFFEF4444),
+                                if (isAiLockedShutter) Color(0xFFFFD60A) else Color.White,
                                 CircleShape
                             )
                     )
                     if (aiFramingState.autoShutterProgress > 0f) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             drawArc(
-                                color = Color.White,
+                                color = Color(0xFF111111),
                                 startAngle = -90f,
                                 sweepAngle = 360f * aiFramingState.autoShutterProgress.coerceIn(0f, 1f),
                                 useCenter = false,
@@ -4287,27 +4396,193 @@ fun CameraActiveScreen(
                     }
                 }
 
-                // Right: Retro camera preset picker button with liquid-glass
-                // chrome, live silhouette.
+                // Right: Iconic Framed Golden ✨ AI Button (switches to clean ✕ exit while AI is active)
+                val isAiActiveBtn = aiFramingState.stage != AiFlowStage.IDLE
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .size(62.dp)
-                        .deckGlass()
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isAiActiveBtn) Color(0xFF1F1F23) else Color(0xFF282008)
+                        )
+                        .border(
+                            width = 1.2.dp,
+                            color = if (isAiActiveBtn) Color.White.copy(alpha = 0.22f) else Color(0xFFFFD60A).copy(alpha = 0.45f),
+                            shape = CircleShape
+                        )
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            showPresetPicker = true
+                            if (isAiActiveBtn) {
+                                aiFramingState = aiFramingState.copy(
+                                    stage = AiFlowStage.IDLE,
+                                    result = null,
+                                    showBoxOverlay = false,
+                                    trackedCenterX = null,
+                                    trackedCenterY = null,
+                                    autoShutterProgress = 0f
+                                )
+                                if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
+                                    runCatching { viewModel.setZoom(1.0f) }
+                                }
+                            } else {
+                                triggerAiAnalyze()
+                            }
                         }
-                        .testTag("preset_picker_button"),
+                        .testTag("ai_sparkle_button"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Image(
-                        painter = painterResource(filmPresetIcon(activeLookId)),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .rotate(animatedControlAngle)
+                    Icon(
+                        imageVector = if (isAiActiveBtn) Icons.Rounded.Close else Icons.Rounded.AutoAwesome,
+                        contentDescription = if (isAiActiveBtn) "Keluar AI" else "AI Frame",
+                        tint = if (isAiActiveBtn) Color.White else Color(0xFFFFD60A),
+                        modifier = Modifier.size(24.dp).rotate(animatedControlAngle)
                     )
+                }
+            }
+        }
+
+        // ── Frosted Dark-Glass "•••" Feature Hub Bottom Sheet (Fitur & Pro) ────────
+        if (showFeatureHubSheet) {
+            val isIdHub = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+            ModalBottomSheet(
+                onDismissRequest = { showFeatureHubSheet = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = Color(0xFF151518).copy(alpha = 0.96f),
+                contentColor = Color.White
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                        .padding(bottom = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = if (isIdHub) "Fitur & Pro" else "Features & Pro",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    // Section 1: ALAT AI TAMBAHAN (fitur utama sudah ada langsung di jangkauan ibu jari)
+                    Text(
+                        text = if (isIdHub) "ALAT AI" else "AI TOOLS",
+                        color = Color.White.copy(alpha = 0.48f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FeatureHubTile(
+                                label = "Ghost",
+                                icon = Icons.Rounded.Layers,
+                                active = ghostState.bitmap != null,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showFeatureHubSheet = false
+                                    if (ghostState.bitmap != null) {
+                                        ghostState = ghostState.copy(showControls = !ghostState.showControls)
+                                    } else {
+                                        launchGhostPicker()
+                                    }
+                                }
+                            )
+                            FeatureHubTile(
+                                label = if (isIdHub) "Review AI" else "AI Review",
+                                icon = Icons.Rounded.RateReview,
+                                active = false,
+                                enabled = capturedPhotos.isNotEmpty(),
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    showFeatureHubSheet = false
+                                    aiFramingState = aiFramingState.copy(showReviewDialog = true)
+                                }
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FeatureHubTile(
+                                label = if (isIdHub) "Info AI" else "AI Info",
+                                icon = Icons.Rounded.Info,
+                                active = false,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showFeatureHubSheet = false
+                                    aiFramingState = aiFramingState.copy(showInfoDialog = true)
+                                }
+                            )
+                            val intentText = if (isIdHub) "Mode: ${aiFramingState.intent.labelId}" else "Mode: ${aiFramingState.intent.labelEn}"
+                            FeatureHubTile(
+                                label = intentText,
+                                icon = Icons.Rounded.Tune,
+                                active = aiFramingState.intent != AiCompositionIntent.AUTO,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val next = when (aiFramingState.intent) {
+                                        AiCompositionIntent.AUTO -> AiCompositionIntent.PERSON
+                                        AiCompositionIntent.PERSON -> AiCompositionIntent.BACKGROUND
+                                        AiCompositionIntent.BACKGROUND -> AiCompositionIntent.AUTO
+                                    }
+                                    aiFramingState = aiFramingState.copy(intent = next)
+                                }
+                            )
+                        }
+                    }
+
+                    // Section 2: KAMERA PRO
+                    Text(
+                        text = if (isIdHub) "KAMERA PRO" else "PRO CAMERA",
+                        color = Color.White.copy(alpha = 0.48f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FeatureHubTile(
+                                label = if (isIdHub) "Suhu WB" else "White Balance",
+                                icon = Icons.Rounded.Thermostat,
+                                active = showTempSlider,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showFeatureHubSheet = false
+                                    viewModel.toggleTemperatureSlider()
+                                }
+                            )
+                            FeatureHubTile(
+                                label = if (isIdHub) "Eksposur EV" else "Exposure EV",
+                                icon = Icons.Rounded.WbSunny,
+                                active = showExpSlider,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showFeatureHubSheet = false
+                                    viewModel.toggleExposureSlider()
+                                }
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FeatureHubTile(
+                                label = if (isIdHub) "Pengaturan" else "Settings",
+                                icon = Icons.Rounded.Settings,
+                                active = false,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    showFeatureHubSheet = false
+                                    onOpenSettings()
+                                }
+                            )
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }
@@ -4715,3 +4990,147 @@ fun PhotoViewerOverlay(
 }
 
 
+@Composable
+private fun FramedZoomPillBar(
+    viewModel: CameraViewModel,
+    selectedLensRole: LensRole,
+    isFrontCamera: Boolean,
+    hasUltraWide: Boolean,
+    controlAngle: Float,
+    onFlipCamera: () -> Unit
+) {
+    val zoomRatio by viewModel.digitalZoomRatio.collectAsState()
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color.Black.copy(alpha = 0.56f))
+            .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        if (!isFrontCamera) {
+            if (hasUltraWide) {
+                val isUw = selectedLensRole == LensRole.ULTRA_WIDE
+                FramedZoomChip(
+                    label = ".5x",
+                    selected = isUw,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.selectLensRole(LensRole.ULTRA_WIDE, 1.0f)
+                    }
+                )
+            }
+            val stops = listOf(1.0f to "1x", 2.0f to "2x", 3.0f to "3x", 5.0f to "5x")
+            val closestStop = stops.minByOrNull { kotlin.math.abs(it.first - zoomRatio) }?.first ?: 1.0f
+            stops.forEach { (ratio, label) ->
+                val isSelected = selectedLensRole == LensRole.PRIMARY && closestStop == ratio
+                FramedZoomChip(
+                    label = label,
+                    selected = isSelected,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.selectLensRole(LensRole.PRIMARY, ratio)
+                    }
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .width(1.dp)
+                    .height(16.dp)
+                    .background(Color.White.copy(alpha = 0.18f))
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onFlipCamera)
+                .testTag("camera_flip_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.FlipCameraAndroid,
+                contentDescription = stringResource(R.string.flip_camera_label),
+                tint = Color.White.copy(alpha = 0.90f),
+                modifier = Modifier.size(16.dp).rotate(controlAngle)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FramedZoomChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (selected) Color(0xFFFFD60A).copy(alpha = 0.18f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.80f),
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun FeatureHubTile(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val bg = when {
+        !enabled -> Color(0xFF1B1B1F).copy(alpha = 0.55f)
+        active -> Color(0xFFFFD60A).copy(alpha = 0.16f)
+        else -> Color(0xFF222227)
+    }
+    val borderCol = when {
+        !enabled -> Color.White.copy(alpha = 0.05f)
+        active -> Color(0xFFFFD60A).copy(alpha = 0.55f)
+        else -> Color.White.copy(alpha = 0.09f)
+    }
+    val contentCol = when {
+        !enabled -> Color.White.copy(alpha = 0.32f)
+        active -> Color(0xFFFFD60A)
+        else -> Color.White.copy(alpha = 0.92f)
+    }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .border(1.dp, borderCol, RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentCol,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = label,
+            color = contentCol,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}

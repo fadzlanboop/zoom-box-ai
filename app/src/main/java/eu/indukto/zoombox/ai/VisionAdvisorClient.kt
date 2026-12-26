@@ -141,10 +141,12 @@ object VisionAdvisorClient {
                 val area = box.width * box.height
                 if (box.width < 0.05f || box.height < 0.05f || area > 0.92f) continue
                 val cls = d.classId
-                val label = if (isIndonesian) {
-                    cocoLabelsId[cls] ?: cocoLabelsEn.getOrNull(cls) ?: "Objek"
+                val label = if (cls != 0 && d.score < 0.42f) {
+                    if (isIndonesian) "Subjek Utama" else "Main Subject"
+                } else if (isIndonesian) {
+                    cocoLabelsId[cls] ?: cocoLabelsEn.getOrNull(cls) ?: "Subjek Utama"
                 } else {
-                    cocoLabelsEn.getOrNull(cls) ?: "Object"
+                    cocoLabelsEn.getOrNull(cls) ?: "Main Subject"
                 }
                 combined.add(
                     LocalMlDetection(
@@ -357,7 +359,7 @@ object VisionAdvisorClient {
         return "Pro photographer AI (z=${zStr}x,23mm,$orientTag,$intentTag,$lightTags,$pitchTag).$taste$focusTag$lookaheadTag$mlTag " +
             "Rules: " +
             "1)CENTER_AND_THIRDS: For any single hero subject (object, sunset/sunburst, glass reflection, wildlife, boat/villa, distant span<0.28), make angle#1 CENTER_DOMINANT (0.50,0.50) & angle#2 RULE_OF_THIRDS (0.33/0.67). Use RULE_OF_THIRDS as #1 ONLY for dual subjects/environmental portraits with leading lines. Never force Golden Ratio. " +
-            "2)OPEN_SCENE & WARM_GLOW: compare 3-4 tight sub-crops (25-52% span), trim messy edges/driveways/eaves. Chase warm golden sunset/sunburst/window-reflection glow as hero (zoom 1.8-3.8x), avoid harsh washed-out white glare. " +
+            "2)OPEN_SCENE, NATURE & SUNSET: for nature/sky/sunset/scenic shots, center the main focal anchor or warm sunset/sunburst glow at (0.50,0.44-0.50) while keeping balanced left & right surrounding elements (trees, clouds, hills, silhouettes, reflections) inside the frame (never cut off one side). Trim only messy bottom foreground/clutter; chase warm golden sunset/sunburst glow (1.3-3.2x), avoid cold washed-out white glare. " +
             "3)PRO_BRAIN: Dual-layer foreground+landmark on thirds (1.8-3.2x); natural/architectural frame-in-frame. Zoom>=1.25x always (never 1.0x). " +
             "4)angleTip: 1 crisp move + what clutter was cropped out. Return 2-3 varied angles. " +
             "Reply ONLY minified JSON in $lang: " +
@@ -1804,44 +1806,155 @@ object VisionAdvisorClient {
                 )
             }
 
-            // 5. Open Landscape / Sky (Driven by 13-Crop Photogenic Slice + Horizon Geometry)
-            sceneCategory == SceneCategory.LANDSCAPE || sceneCategory == SceneCategory.SKY -> {
-                val scenicZ = snapToOpticalCrispStep(max(primaryZ, 1.5f).coerceAtMost(safeCeiling), safeCeiling)
-                val sMm = (23f * scenicZ + 0.5f).toInt()
-                val highSky = sceneCategory == SceneCategory.SKY || geometry.horizonY > 0.56f
+            // 4b. Architecture / Buildings / Streets (Vertical Symmetry & Monumental Hero Framing)
+            geometry.isArchitecturalOrVertical || name.lowercase(Locale.US).let { n ->
+                n.contains("gedung") || n.contains("bangunan") || n.contains("arsitektur") ||
+                    n.contains("building") || n.contains("tower") || n.contains("menara") ||
+                    n.contains("masjid") || n.contains("rumah") || n.contains("jembatan") ||
+                    n.contains("street") || n.contains("jalan")
+            } -> {
+                val archZ = snapToOpticalCrispStep(primaryZ.coerceIn(1.25f, 2.2f), safeCeiling)
+                val aMm = (23f * archZ + 0.5f).toInt()
                 listOf(
                     AiAngleOption(
-                        label = if (isIndonesian) "Potongan ${sMm}mm" else "Slice ${sMm}mm",
+                        label = if (isIndonesian) "Arsitektur ${aMm}mm" else "Arch ${aMm}mm",
+                        box = subjectBox,
+                        zoom = archZ,
+                        composition = if (isIndonesian) CompositionRule.SYMMETRY_LEADING.labelId else CompositionRule.SYMMETRY_LEADING.labelEn,
+                        tip = if (isIndonesian) "Pusatkan fasad $name di ${aMm}mm dengan garis vertikal tegak 0° dan ${geometry.clutterTrimId}."
+                              else "Center $name facade at ${aMm}mm with straight 0° verticals to ${geometry.clutterTrimEn}.",
+                        rule = CompositionRule.SYMMETRY_LEADING,
+                        targetX = 0.50f,
+                        targetY = 0.46f
+                    ),
+                    AiAngleOption(
+                        label = if (isIndonesian) "Megah ${wMm}mm" else "Hero ${wMm}mm",
+                        box = subjectBox,
+                        zoom = widerZ,
+                        composition = if (isIndonesian) CompositionRule.LOW_ANGLE_HERO.labelId else CompositionRule.LOW_ANGLE_HERO.labelEn,
+                        tip = if (isIndonesian) "Dongakkan kamera sedikit di ${wMm}mm agar bangunan terasa tinggi dan megah."
+                              else "Tilt slightly upward at ${wMm}mm for towering architectural scale.",
+                        rule = CompositionRule.LOW_ANGLE_HERO,
+                        targetX = 0.50f,
+                        targetY = 0.40f
+                    ),
+                    AiAngleOption(
+                        label = "Thirds ${tMm}mm",
+                        box = subjectBox,
+                        zoom = tighterZ,
+                        composition = "Rule of Thirds",
+                        tip = if (isIndonesian) "${tMm}mm mengisolasi detail fasad atau sudut gedung di garis 1/3."
+                              else "${tMm}mm isolates architectural detail cleanly on a third-line.",
+                        rule = CompositionRule.RULE_OF_THIRDS,
+                        targetX = safeThirdX,
+                        targetY = 0.46f
+                    )
+                )
+            }
+
+            // 5. Sky / Clouds / Sunset vs Open Nature Landscape
+            // Centers the sunset/sky/nature focal anchor while keeping left & right surrounding elements framed!
+            sceneCategory == SceneCategory.SKY -> {
+                val isSunsetGlow = lighting.isGoldenHour || lighting.warmthBias > 0.08f
+                val skyZ = snapToOpticalCrispStep(primaryZ.coerceIn(1.25f, if (isSunsetGlow) 2.0f else 1.75f), safeCeiling)
+                val skMm = (23f * skyZ + 0.5f).toInt()
+                listOf(
+                    AiAngleOption(
+                        label = if (isSunsetGlow) {
+                            if (isIndonesian) "Sunset ${skMm}mm" else "Sunset ${skMm}mm"
+                        } else {
+                            if (isIndonesian) "Langit ${skMm}mm" else "Sky ${skMm}mm"
+                        },
+                        box = subjectBox,
+                        zoom = skyZ,
+                        composition = if (isIndonesian) CompositionRule.HORIZON_LOW_SKY.labelId else CompositionRule.HORIZON_LOW_SKY.labelEn,
+                        tip = if (isSunsetGlow) {
+                            if (isIndonesian) "Arahkan cahaya sunset/matahari ke tengah (${skMm}mm) biar siluet kiri-kanan & awan ikut masuk penuh."
+                            else "Center the sunset glow at ${skMm}mm so left & right silhouettes and clouds frame it evenly."
+                        } else {
+                            if (isIndonesian) "Pusatkan langit & awan di ${skMm}mm dengan horizon 1/3 bawah agar elemen kiri-kanan tetap utuh."
+                            else "Center clouds & sky at ${skMm}mm with a lower-third horizon so left & right scenery stays intact."
+                        },
+                        rule = CompositionRule.HORIZON_LOW_SKY,
+                        targetX = 0.50f,
+                        targetY = 0.44f
+                    ),
+                    AiAngleOption(
+                        label = if (isSunsetGlow) {
+                            if (isIndonesian) "Fokus Senja ${tMm}mm" else "Sun Hero ${tMm}mm"
+                        } else {
+                            if (isIndonesian) "Awan ${tMm}mm" else "Clouds ${tMm}mm"
+                        },
+                        box = subjectBox,
+                        zoom = tighterZ,
+                        composition = "Center Hero",
+                        tip = if (isIndonesian) "${tMm}mm memusatkan matahari sunset atau gumpalan awan paling dramatis tepat di tengah."
+                              else "${tMm}mm isolates the sunset sun or dramatic cloud core dead-center.",
+                        rule = CompositionRule.CENTER_DOMINANT,
+                        targetX = 0.50f,
+                        targetY = 0.48f
+                    ),
+                    AiAngleOption(
+                        label = if (isIndonesian) "Lega ${wMm}mm" else "Wide ${wMm}mm",
+                        box = subjectBox,
+                        zoom = widerZ,
+                        composition = if (isIndonesian) CompositionRule.HORIZON_LOW_SKY.labelId else CompositionRule.HORIZON_LOW_SKY.labelEn,
+                        tip = if (isIndonesian) "${wMm}mm menangkap bentangan langit & sekeliling penuh dengan horizon rata 0°."
+                              else "${wMm}mm captures full sky expanse and surroundings with a level 0° horizon.",
+                        rule = CompositionRule.HORIZON_LOW_SKY,
+                        targetX = 0.50f,
+                        targetY = 0.44f
+                    )
+                )
+            }
+
+            sceneCategory == SceneCategory.LANDSCAPE -> {
+                val isSunsetGlow = lighting.isGoldenHour || lighting.warmthBias > 0.08f
+                val scenicZ = snapToOpticalCrispStep(primaryZ.coerceIn(1.25f, 1.85f), safeCeiling)
+                val sMm = (23f * scenicZ + 0.5f).toInt()
+                val highSky = isSunsetGlow || geometry.horizonY > 0.54f
+                listOf(
+                    AiAngleOption(
+                        label = if (isSunsetGlow) {
+                            if (isIndonesian) "Senja ${sMm}mm" else "Sunset ${sMm}mm"
+                        } else {
+                            if (isIndonesian) "Alam ${sMm}mm" else "Nature ${sMm}mm"
+                        },
                         box = subjectBox,
                         zoom = scenicZ,
                         composition = if (highSky) (if (isIndonesian) CompositionRule.HORIZON_LOW_SKY.labelId else CompositionRule.HORIZON_LOW_SKY.labelEn)
                                       else (if (isIndonesian) CompositionRule.HORIZON_HIGH_LAND.labelId else CompositionRule.HORIZON_HIGH_LAND.labelEn),
-                        tip = if (isIndonesian) "${sMm}mm memotong sudut paling fotogenik dan ${geometry.clutterTrimId}."
-                              else "${sMm}mm isolates the strongest photogenic slice to ${geometry.clutterTrimEn}.",
+                        tip = if (isSunsetGlow) {
+                            if (isIndonesian) "Pusatkan cahaya sunset di tengah (${sMm}mm) biar pemandangan kiri-kanan & langit ikut terkena semua."
+                            else "Center the sunset glow at ${sMm}mm so left & right landscape elements frame it completely."
+                        } else {
+                            if (isIndonesian) "Pas di tengah (${sMm}mm) agar elemen alam kiri-kanan ikut masuk seimbang dengan horizon rata 0°."
+                            else "Centered scenic framing at ${sMm}mm keeping both left & right nature elements balanced."
+                        },
                         rule = if (highSky) CompositionRule.HORIZON_LOW_SKY else CompositionRule.HORIZON_HIGH_LAND,
-                        targetX = safeThirdX,
-                        targetY = if (highSky) 0.56f else 0.44f
+                        targetX = 0.50f,
+                        targetY = if (highSky) 0.46f else 0.50f
                     ),
                     AiAngleOption(
                         label = if (isIndonesian) "Tengah ${tMm}mm" else "Center ${tMm}mm",
                         box = subjectBox,
                         zoom = tighterZ,
                         composition = "Center Hero",
-                        tip = if (isIndonesian) "${tMm}mm memusatkan fokus utama (sunset, siluet, atau bangunan) tepat di tengah."
-                              else "${tMm}mm centers the hero focal point cleanly at telephoto reach.",
+                        tip = if (isIndonesian) "${tMm}mm memusatkan titik utama (sunset, gunung, atau pohon) lebih dekat tepat di tengah."
+                              else "${tMm}mm tightens onto the hero nature landmark or sunset dead-center.",
                         rule = CompositionRule.CENTER_DOMINANT,
                         targetX = 0.50f,
                         targetY = 0.50f
                     ),
                     AiAngleOption(
-                        label = if (isIndonesian) "Lega ${wMm}mm" else "Wide ${wMm}mm",
+                        label = "Thirds ${wMm}mm",
                         box = subjectBox,
                         zoom = widerZ,
                         composition = "Rule of Thirds",
-                        tip = if (isIndonesian) "${wMm}mm menjaga panorama luas dengan horizon rata 0°."
-                              else "${wMm}mm keeps a clean wide panorama with a level 0° horizon.",
+                        tip = if (isIndonesian) "${wMm}mm panorama lega dengan penempatan 1/3 dan garis horizon rata 0°."
+                              else "${wMm}mm wide panorama with Rule-of-Thirds balance and a level 0° horizon.",
                         rule = CompositionRule.RULE_OF_THIRDS,
-                        targetX = 0.50f,
+                        targetX = safeThirdX,
                         targetY = 0.48f
                     )
                 )
@@ -2211,6 +2324,12 @@ object VisionAdvisorClient {
                 var sumSat = 0f
                 var sumLuma = 0f
                 var sumWarmGlow = 0f
+                var centerWarmGlow = 0f
+                var centerWarmCnt = 0
+                var leftFlankEnergy = 0f
+                var leftFlankCnt = 0
+                var rightFlankEnergy = 0f
+                var rightFlankCnt = 0
                 var thirdsPowerEdge = 0f
                 var thirdsPowerCnt = 0
                 var borderEdgeSum = 0f
@@ -2236,6 +2355,16 @@ object VisionAdvisorClient {
                         // Penalize crushed blacks or cold washed-out white glare, NOT warm golden sunset/reflection glow!
                         if (lu < 0.08f || (lu > 0.93f && sa < 0.20f)) clippedBad++
                         val ux = (x - x0) / spanX
+                        if (ux < 0.28f) {
+                            leftFlankEnergy += ed + sa * 0.30f
+                            leftFlankCnt++
+                        } else if (ux > 0.72f) {
+                            rightFlankEnergy += ed + sa * 0.30f
+                            rightFlankCnt++
+                        } else {
+                            centerWarmGlow += warmGlow[idx]
+                            centerWarmCnt++
+                        }
                         if (nearThirdY && (abs(ux - 0.333f) <= 0.12f || abs(ux - 0.667f) <= 0.12f)) {
                             thirdsPowerEdge += ed + sa * 0.35f
                             thirdsPowerCnt++
@@ -2264,9 +2393,15 @@ object VisionAdvisorClient {
                 // Penalize hugging muddy bottom foreground, dark top roof overhang, or noisy cluttered crop borders
                 val bottomDirtPenalty = if (b > 0.84f) 0.14f else 0f
                 val topRoofPenalty = if (t < 0.12f && darkBorderRatio > 0.35f) 0.16f else 0f
-                val score = (meanEdge * 2.45f) + (meanWarmGlow * 2.10f) + (thirdsPowerMean * 1.15f) +
+                val leftMean = leftFlankEnergy / leftFlankCnt.coerceAtLeast(1)
+                val rightMean = rightFlankEnergy / rightFlankCnt.coerceAtLeast(1)
+                val centerGlowMean = centerWarmGlow / centerWarmCnt.coerceAtLeast(1)
+                // Reward frames where BOTH left and right sides carry rich scenery framing the center hero/sunset
+                val balancedFlanksBonus = min(leftMean, rightMean) * 1.15f
+                val score = (meanEdge * 2.35f) + (meanWarmGlow * 1.95f) + (centerGlowMean * 1.40f) +
+                    balancedFlanksBonus + (thirdsPowerMean * 1.05f) +
                     (meanSat * 1.25f) + (exposureQuality * 0.85f) + centerHeroBonus -
-                    (badRatio * 2.45f) - (borderEdgeMean * 0.60f) - bottomDirtPenalty - topRoofPenalty
+                    (badRatio * 2.45f) - (borderEdgeMean * 0.55f) - bottomDirtPenalty - topRoofPenalty
 
                 if (score > bestScore) {
                     bestScore = score
