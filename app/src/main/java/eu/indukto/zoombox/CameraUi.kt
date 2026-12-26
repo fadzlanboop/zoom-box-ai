@@ -2847,7 +2847,7 @@ fun CameraActiveScreen(
                                     val tapInside = tx >= cb.left - 0.08f && tx <= cb.right + 0.08f &&
                                         ty >= cb.top - 0.08f && ty <= cb.bottom + 0.08f
                                     val tapDist = kotlin.math.hypot((cb.centerX - tx).toDouble(), (cb.centerY - ty).toDouble()).toFloat()
-                                    val finalBox = if (tapInside && tapDist <= 0.16f) {
+                                    val finalBox = if (tapInside && tapDist <= 0.16f && cb.width <= 0.42f && cb.height <= 0.44f) {
                                         cb
                                     } else {
                                         val w = cb.width.coerceIn(0.14f, 0.26f)
@@ -2927,8 +2927,9 @@ fun CameraActiveScreen(
             val initialAiZoom = viewModel.digitalZoomRatio.value.coerceIn(1.0f, 4.2f)
             var lastAutoZoom = initialAiZoom
             var userOverrodeZoom = false
+            var scaleConfirmFrames = 0
             while (true) {
-                kotlinx.coroutines.delay(55)
+                kotlinx.coroutines.delay(65)
                 val liveSnap = snapshotProviderRef.value?.invoke() ?: continue
                 val tracked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     runCatching { subjectTracker.track(liveSnap) }.getOrNull()
@@ -2940,20 +2941,29 @@ fun CameraActiveScreen(
                         trackedWidth = tracked.boxWidth,
                         trackedHeight = tracked.boxHeight
                     )
-                    // Live distance-adaptive ZoomBox: if user walks closer (scaleRatio > 1),
-                    // white box smoothly expands back toward 1.0x; if stepping away, it tightens.
-                    // Immediately yields if user manually pinches the zoom wheel.
+                    // Anti-jitter distance-adaptive ZoomBox: requires a real, sustained (>6 frames)
+                    // >=22% distance change before smoothly adapting zoom, so a stationary camera stays rock-solid.
                     val currentLiveZoom = viewModel.digitalZoomRatio.value
                     if (kotlin.math.abs(currentLiveZoom - lastAutoZoom) > 0.22f) {
                         userOverrodeZoom = true
                     }
-                    if (!userOverrodeZoom && !isFrontCamera && selectedLensRole == LensRole.PRIMARY && tracked.confidence >= 0.58f) {
-                        val targetLiveZoom = (initialAiZoom / tracked.scaleRatio.coerceIn(0.50f, 3.0f)).coerceIn(1.0f, 4.2f)
-                        val steppedZoom = (lastAutoZoom + (targetLiveZoom - lastAutoZoom) * 0.35f).coerceIn(1.0f, 4.2f)
-                        if (kotlin.math.abs(steppedZoom - lastAutoZoom) >= 0.06f) {
-                            lastAutoZoom = steppedZoom
-                            runCatching { viewModel.setZoom(steppedZoom) }
+                    if (!userOverrodeZoom && !isFrontCamera && selectedLensRole == LensRole.PRIMARY && tracked.confidence >= 0.78f) {
+                        val sr = tracked.scaleRatio.coerceIn(0.55f, 2.60f)
+                        if (sr >= 1.24f || sr <= 0.78f) {
+                            scaleConfirmFrames++
+                        } else {
+                            scaleConfirmFrames = 0
                         }
+                        if (scaleConfirmFrames >= 6) {
+                            val targetLiveZoom = (initialAiZoom / sr).coerceIn(1.0f, 4.2f)
+                            val steppedZoom = (lastAutoZoom + (targetLiveZoom - lastAutoZoom) * 0.14f).coerceIn(1.0f, 4.2f)
+                            if (kotlin.math.abs(steppedZoom - lastAutoZoom) >= 0.10f) {
+                                lastAutoZoom = steppedZoom
+                                runCatching { viewModel.setZoom(steppedZoom) }
+                            }
+                        }
+                    } else {
+                        scaleConfirmFrames = 0
                     }
                 }
             }

@@ -6,16 +6,15 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Lightweight 2D Constant-Velocity Kalman Filter + ByteTrack Two-Stage Association (v3.8.0).
+ * Strict Anchor-Locked 2D Kalman Filter + ByteTrack Association (v3.8.3).
  *
- * Inspired by sports/badminton multi-object trackers (ByteTrack / BoT-SORT):
- *  - State vector: [cx, cy, w, h, vx, vy, vw, vh] in normalized [0..1] viewfinder coordinates.
- *  - Predicts target trajectory & scale continuously across frames so fast-moving subjects
- *    stay locked and smoothly coast through brief occlusions (passing behind poles/trees).
- *  - ByteTrack Two-Stage Matching:
- *      Stage 1: Match high-confidence detections (score >= 0.28) via IoU + predicted center distance.
- *      Stage 2: If Stage 1 misses (motion blur / distant small object), recover from low-confidence
- *               detections (0.12 <= score < 0.28) that tightly agree with the Kalman prediction.
+ * Key stability guarantees:
+ *  - Zero-drift velocity deadzone: when the camera/subject is still, velocity snaps to 0
+ *    so the tracking box stays rock-solid without micro-jitter or phantom drift.
+ *  - Strict spatial + size + appearance gating: rejects nearby distractor objects
+ *    (pillars, tables, floor, background walls) so the box NEVER jumps off the locked target.
+ *  - Smooth, bounded size adaptation: box width/height changes gradually when walking
+ *    closer or stepping back, never snapping wildly between frames.
  */
 class KalmanByteTracker {
 
@@ -57,11 +56,10 @@ class KalmanByteTracker {
     private var vw = 0f
     private var vh = 0f
 
-    // Diagonal state covariance (position/size variance & velocity variance)
-    private var pPos = 0.04f
-    private var pVel = 0.25f
-    private var pSize = 0.04f
-    private var pSizeVel = 0.20f
+    private var pPos = 0.025f
+    private var pVel = 0.15f
+    private var pSize = 0.025f
+    private var pSizeVel = 0.10f
 
     private var lastTimestampNs: Long = 0L
     private var missedFrames: Int = 0
@@ -72,16 +70,16 @@ class KalmanByteTracker {
         val c = box.clamped()
         cx = c.centerX
         cy = c.centerY
-        w = c.width.coerceIn(0.10f, 0.80f)
-        h = c.height.coerceIn(0.10f, 0.84f)
+        w = c.width.coerceIn(0.10f, 0.72f)
+        h = c.height.coerceIn(0.10f, 0.74f)
         vx = 0f
         vy = 0f
         vw = 0f
         vh = 0f
-        pPos = 0.03f
-        pVel = 0.25f
-        pSize = 0.03f
-        pSizeVel = 0.20f
+        pPos = 0.025f
+        pVel = 0.15f
+        pSize = 0.025f
+        pSizeVel = 0.10f
         lastTimestampNs = nowNs
         missedFrames = 0
         lockedClassId = -1
@@ -105,87 +103,79 @@ class KalmanByteTracker {
 
     fun currentState(): StateSnapshot = StateSnapshot(cx, cy, w, h, vx, vy, missedFrames)
 
-    /**
-     * Advance Kalman state forward by elapsed time since last step.
-     */
     fun predict(nowNs: Long = System.nanoTime()): StateSnapshot {
         if (!initialized) return currentState()
         val rawDt = if (lastTimestampNs > 0L) (nowNs - lastTimestampNs) / 1_000_000_000f else 0.055f
-        val dt = rawDt.coerceIn(0.015f, 0.25f)
+        val dt = rawDt.coerceIn(0.015f, 0.20f)
         lastTimestampNs = nowNs
 
-        // Velocity damping prevents runaway drift during occlusion coasting
-        val damp = if (missedFrames > 0) 0.78f else 0.94f
+        // Strong velocity damping so box never coasts into random background when camera stops
+        val damp = if (missedFrames > 0) 0.55f else 0.84f
         vx *= damp
         vy *= damp
-        vw *= 0.82f
-        vh *= 0.82f
+        vw *= 0.70f
+        vh *= 0.70f
 
-        cx = (cx + vx * dt).coerceIn(0.04f, 0.96f)
-        cy = (cy + vy * dt).coerceIn(0.04f, 0.96f)
-        w = (w + vw * dt).coerceIn(0.10f, 0.84f)
-        h = (h + vh * dt).coerceIn(0.10f, 0.86f)
+        // Deadzone: tiny phantom velocities snap cleanly to zero
+        if (abs(vx) < 0.04f) vx = 0f
+        if (abs(vy) < 0.04f) vy = 0f
+        if (abs(vw) < 0.03f) vw = 0f
+        if (abs(vh) < 0.03f) vh = 0f
 
-        // Process noise scales with dt
-        val qPos = 0.018f * dt
-        val qVel = 0.35f * dt
-        val qSize = 0.012f * dt
-        val qSizeVel = 0.18f * dt
+        cx = (cx + vx * dt).coerceIn(0.05f, 0.95f)
+        cy = (cy + vy * dt).coerceIn(0.05f, 0.95f)
+        w = (w + vw * dt).coerceIn(0.10f, 0.76f)
+        h = (h + vh * dt).coerceIn(0.10f, 0.78f)
 
-        pPos += pVel * dt * dt + qPos
-        pVel += qVel
-        pSize += pSizeVel * dt * dt + qSize
-        pSizeVel += qSizeVel
+        pPos = (pPos + pVel * dt * dt + 0.010f * dt).coerceAtMost(0.12f)
+        pVel = (pVel + 0.20f * dt).coerceAtMost(0.50f)
+        pSize = (pSize + pSizeVel * dt * dt + 0.008f * dt).coerceAtMost(0.10f)
+        pSizeVel = (pSizeVel + 0.12f * dt).coerceAtMost(0.35f)
 
         return currentState()
     }
 
     /**
-     * ByteTrack Two-Stage Association:
-     *  - Stage 1 matches high-confidence detections (>= 0.28).
-     *  - Stage 2 recovers from low-confidence detections (0.12..0.28) if tightly aligned with prediction.
+     * Strict ByteTrack Two-Stage Association with mandatory appearance verification.
+     * `colorErrorFn` returns [0..1] appearance distance against the IMMUTABLE origin target
+     * (lower = more identical to the original locked subject).
      */
     fun matchByteTrack(
         detections: List<Detection>,
-        colorBonusFn: ((Detection) -> Float)? = null
+        colorErrorFn: (Detection) -> Float
     ): Detection? {
         if (!initialized || detections.isEmpty()) return null
 
         val highDet = ArrayList<Detection>(detections.size)
         val lowDet = ArrayList<Detection>(detections.size)
         for (d in detections) {
-            // Skip giant background boxes that cover almost the whole screen
-            if (d.width > 0.93f && d.height > 0.93f) continue
-            if (d.score >= 0.28f) highDet.add(d)
-            else if (d.score >= 0.12f) lowDet.add(d)
+            // Never accept giant room-sized boxes
+            if (d.width > 0.82f || d.height > 0.82f) continue
+            if (d.score >= 0.30f) highDet.add(d)
+            else if (d.score >= 0.16f) lowDet.add(d)
         }
 
-        // Fast-path: persistent ML Kit trackingId match when available and spatially plausible
-        if (lockedMlKitId != null) {
-            val idMatch = highDet.firstOrNull { d ->
-                d.source == Source.MLKIT && d.trackingId == lockedMlKitId &&
-                    hypot((d.centerX - cx).toDouble(), (d.centerY - cy).toDouble()).toFloat() < 0.36f
-            }
-            if (idMatch != null) return idMatch
-        }
-
-        // Stage 1: High-confidence association
+        // Stage 1: High-confidence strict match
         val stage1 = findBestCandidate(
             candidates = highDet,
-            minIoU = 0.06f,
-            maxCenterDist = if (missedFrames > 0) 0.34f else 0.26f,
-            minTotalScore = -0.10f,
-            colorBonusFn = colorBonusFn
+            minIoU = 0.22f,
+            maxCenterDist = 0.15f,
+            maxSizeRatio = 1.85f,
+            maxColorErr = 0.24f,
+            minTotalScore = 0.35f,
+            colorErrorFn = colorErrorFn
         )
         if (stage1 != null) return stage1
 
-        // Stage 2 (ByteTrack signature): Low-confidence recovery tightly gated around Kalman prediction
+        // Stage 2 (ByteTrack low-confidence recovery): even stricter spatial + appearance gate
         return findBestCandidate(
             candidates = lowDet,
-            minIoU = 0.16f,
-            maxCenterDist = 0.16f,
-            minTotalScore = 0.12f,
-            colorBonusFn = colorBonusFn
+            minIoU = 0.32f,
+            maxCenterDist = 0.11f,
+            maxSizeRatio = 1.60f,
+            maxColorErr = 0.20f,
+            minTotalScore = 0.45f,
+            colorErrorFn = colorErrorFn
         )
     }
 
@@ -193,8 +183,10 @@ class KalmanByteTracker {
         candidates: List<Detection>,
         minIoU: Float,
         maxCenterDist: Float,
+        maxSizeRatio: Float,
+        maxColorErr: Float,
         minTotalScore: Float,
-        colorBonusFn: ((Detection) -> Float)?
+        colorErrorFn: (Detection) -> Float
     ): Detection? {
         if (candidates.isEmpty()) return null
         val predL = cx - w * 0.5f
@@ -206,25 +198,34 @@ class KalmanByteTracker {
         var bestScore = Float.NEGATIVE_INFINITY
 
         for (d in candidates) {
+            // ML Kit generic detector in indoor rooms is stricter to prevent pillar/table jumps
+            val reqIoU = if (d.source == Source.MLKIT) max(minIoU, 0.34f) else minIoU
+            val reqColor = if (d.source == Source.MLKIT) min(maxColorErr, 0.20f) else maxColorErr
+
             val iou = computeIoU(predL, predT, predR, predB, d.left, d.top, d.right, d.bottom)
             val dist = hypot((d.centerX - cx).toDouble(), (d.centerY - cy).toDouble()).toFloat()
-            if (iou < minIoU && dist > maxCenterDist) continue
 
-            // Size consistency penalty (prevents jumping from a small person to a huge building)
+            // BOTH spatial overlap AND proximity must be reasonable — never accept IoU == 0 jumps!
+            if (iou < reqIoU && dist > maxCenterDist * 0.65f) continue
+            if (dist > maxCenterDist) continue
+
+            // Strict size ratio gate: a small TV cannot suddenly become a giant table/pillar
             val ratioW = max(d.width, w) / min(d.width, w).coerceAtLeast(0.04f)
             val ratioH = max(d.height, h) / min(d.height, h).coerceAtLeast(0.04f)
-            if (ratioW > 3.2f || ratioH > 3.2f) continue
-            val sizePenalty = ((ratioW - 1f) + (ratioH - 1f)) * 0.12f
+            if (ratioW > maxSizeRatio || ratioH > maxSizeRatio) continue
 
-            val classBonus = when {
-                lockedClassId >= 0 && d.classId == lockedClassId -> 0.22f
-                lockedClassId >= 0 && d.classId >= 0 && d.classId != lockedClassId -> -0.16f
-                else -> 0f
-            }
-            val colorBonus = colorBonusFn?.invoke(d) ?: 0f
-            val confBonus = (d.score * 0.25f).coerceIn(0f, 0.25f)
+            // Mandatory appearance check against the IMMUTABLE original target
+            val colorErr = colorErrorFn(d)
+            if (colorErr > reqColor) continue
 
-            val total = iou * 1.45f - dist * 0.95f - sizePenalty + classBonus + colorBonus + confBonus
+            // Class consistency gate (once YOLO locks onto a class e.g. TV/person, reject different classes)
+            if (lockedClassId >= 0 && d.classId >= 0 && d.classId != lockedClassId) continue
+
+            val sizePenalty = ((ratioW - 1f) + (ratioH - 1f)) * 0.20f
+            val colorBonus = (0.30f - colorErr).coerceIn(0f, 0.30f) * 1.2f
+            val idBonus = if (d.source == Source.MLKIT && lockedMlKitId != null && d.trackingId == lockedMlKitId) 0.15f else 0f
+
+            val total = iou * 1.35f - dist * 1.40f - sizePenalty + colorBonus + idBonus + d.score * 0.20f
             if (total > bestScore) {
                 bestScore = total
                 best = d
@@ -234,55 +235,64 @@ class KalmanByteTracker {
         return if (best != null && bestScore >= minTotalScore) best else null
     }
 
-    /**
-     * Kalman measurement update with matched detection.
-     */
     fun update(det: Detection, nowNs: Long = System.nanoTime()): StateSnapshot {
         val rawDt = if (lastTimestampNs > 0L) (nowNs - lastTimestampNs) / 1_000_000_000f else 0.055f
-        val dt = rawDt.coerceIn(0.02f, 0.25f)
-
-        // Measurement noise: YOLO & ML Kit boxes are sharper than visual patch matching
-        val rPos = when (det.source) {
-            Source.YOLO -> 0.012f
-            Source.MLKIT -> 0.016f
-            Source.VISUAL -> 0.032f
-        }
-        val rSize = when (det.source) {
-            Source.YOLO -> 0.025f
-            Source.MLKIT -> 0.030f
-            Source.VISUAL -> 0.055f
-        }
-
-        val kPos = (pPos / (pPos + rPos)).coerceIn(0.32f, 0.86f)
-        val kSize = (pSize / (pSize + rSize)).coerceIn(0.22f, 0.65f)
+        val dt = rawDt.coerceIn(0.025f, 0.20f)
 
         val errX = det.centerX - cx
         val errY = det.centerY - cy
         val errW = det.width - w
         val errH = det.height - h
 
-        cx = (cx + kPos * errX).coerceIn(0.04f, 0.96f)
-        cy = (cy + kPos * errY).coerceIn(0.04f, 0.96f)
-        w = (w + kSize * errW).coerceIn(0.10f, 0.84f)
-        h = (h + kSize * errH).coerceIn(0.10f, 0.86f)
+        // Stillness deadzone: ignore tiny detector jitter (< 1.2% screen) when stationary
+        if (abs(errX) < 0.012f && abs(errY) < 0.012f && abs(errW) < 0.018f && abs(errH) < 0.018f) {
+            vx *= 0.4f
+            vy *= 0.4f
+            vw *= 0.4f
+            vh *= 0.4f
+            missedFrames = 0
+            return currentState()
+        }
 
-        // Update velocity smoothly from innovation
-        val velGain = (kPos * 0.48f).coerceIn(0.15f, 0.45f)
-        val measVx = (errX / dt).coerceIn(-2.5f, 2.5f)
-        val measVy = (errY / dt).coerceIn(-2.5f, 2.5f)
-        vx = (vx * (1f - velGain) + measVx * velGain).coerceIn(-2.2f, 2.2f)
-        vy = (vy * (1f - velGain) + measVy * velGain).coerceIn(-2.2f, 2.2f)
+        val rPos = when (det.source) {
+            Source.YOLO -> 0.016f
+            Source.MLKIT -> 0.022f
+            Source.VISUAL -> 0.028f
+        }
+        val rSize = when (det.source) {
+            Source.YOLO -> 0.040f
+            Source.MLKIT -> 0.050f
+            Source.VISUAL -> 0.060f
+        }
 
-        val sizeVelGain = (kSize * 0.30f).coerceIn(0.10f, 0.28f)
-        val measVw = (errW / dt).coerceIn(-1.2f, 1.2f)
-        val measVh = (errH / dt).coerceIn(-1.2f, 1.2f)
-        vw = (vw * (1f - sizeVelGain) + measVw * sizeVelGain).coerceIn(-1.0f, 1.0f)
-        vh = (vh * (1f - sizeVelGain) + measVh * sizeVelGain).coerceIn(-1.0f, 1.0f)
+        val kPos = (pPos / (pPos + rPos)).coerceIn(0.28f, 0.68f)
+        val kSize = (pSize / (pSize + rSize)).coerceIn(0.14f, 0.35f)
+
+        // Clamp per-frame jump so box never teleports visually
+        val stepX = (kPos * errX).coerceIn(-0.08f, 0.08f)
+        val stepY = (kPos * errY).coerceIn(-0.08f, 0.08f)
+        val stepW = (kSize * errW).coerceIn(-0.04f, 0.04f)
+        val stepH = (kSize * errH).coerceIn(-0.04f, 0.04f)
+
+        cx = (cx + stepX).coerceIn(0.05f, 0.95f)
+        cy = (cy + stepY).coerceIn(0.05f, 0.95f)
+        w = (w + stepW).coerceIn(0.10f, 0.76f)
+        h = (h + stepH).coerceIn(0.10f, 0.78f)
+
+        val measVx = (stepX / dt).coerceIn(-1.4f, 1.4f)
+        val measVy = (stepY / dt).coerceIn(-1.4f, 1.4f)
+        vx = (vx * 0.72f + measVx * 0.28f).coerceIn(-1.2f, 1.2f)
+        vy = (vy * 0.72f + measVy * 0.28f).coerceIn(-1.2f, 1.2f)
+
+        val measVw = (stepW / dt).coerceIn(-0.5f, 0.5f)
+        val measVh = (stepH / dt).coerceIn(-0.5f, 0.5f)
+        vw = (vw * 0.80f + measVw * 0.20f).coerceIn(-0.4f, 0.4f)
+        vh = (vh * 0.80f + measVh * 0.20f).coerceIn(-0.4f, 0.4f)
 
         pPos = (1f - kPos) * pPos
-        pVel = (pVel * 0.85f).coerceAtLeast(0.02f)
+        pVel = (pVel * 0.80f).coerceAtLeast(0.015f)
         pSize = (1f - kSize) * pSize
-        pSizeVel = (pSizeVel * 0.85f).coerceAtLeast(0.02f)
+        pSizeVel = (pSizeVel * 0.80f).coerceAtLeast(0.015f)
 
         missedFrames = 0
         if (det.classId >= 0) lockedClassId = det.classId
@@ -293,11 +303,16 @@ class KalmanByteTracker {
     }
 
     /**
-     * Record a missed detection frame (allows brief Kalman coasting before releasing lock).
+     * When no detection passes strict verification, freeze cleanly at last locked position
+     * instead of drifting or jumping onto background distractors.
      */
-    fun recordMiss(): StateSnapshot {
+    fun recordMissHold(): StateSnapshot {
         missedFrames++
-        if (missedFrames >= 6) {
+        vx = 0f
+        vy = 0f
+        vw = 0f
+        vh = 0f
+        if (missedFrames >= 8) {
             lockedMlKitId = null
         }
         return currentState()

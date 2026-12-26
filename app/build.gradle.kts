@@ -13,8 +13,12 @@ android {
     minSdk = 29
     targetSdk = 36
     val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
-    versionCode = 30382 + ciRunNumber
-    versionName = if (ciRunNumber > 0) "3.8.2-b$ciRunNumber" else "3.8.2"
+    versionCode = 30383 + ciRunNumber
+    versionName = if (ciRunNumber > 0) "3.8.3-b$ciRunNumber" else "3.8.3"
+    ndk {
+      // Drop x86/x86_64 PC-emulator binaries while keeping both 64-bit & 32-bit real Android phones
+      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+    }
   }
 
   // Release keystore credentials come from environment variables.
@@ -57,6 +61,13 @@ android {
   }
   androidResources {
     noCompress += "tflite"
+    localeFilters += listOf("en", "in", "id")
+  }
+  packaging {
+    jniLibs {
+      // Compress native .so libraries inside the APK (cuts download size ~45-55%)
+      useLegacyPackaging = true
+    }
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
 

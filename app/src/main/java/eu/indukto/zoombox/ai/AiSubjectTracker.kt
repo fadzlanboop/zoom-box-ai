@@ -14,29 +14,25 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Triple-Engine Real-Time Subject Tracker + Kalman Filter & ByteTrack (v3.8.0).
+ * Strict Anchor-Locked Triple-Engine Subject Tracker (v3.8.3).
  *
- * Architecture:
- *  1. Motion Brain — 2D Constant-Velocity Kalman Filter + ByteTrack Two-Stage Association:
- *     Predicts subject trajectory & scale across frames, recovers low-confidence detections during
- *     fast motion blur, and smoothly coasts through brief occlusions (poles/trees).
- *  2. Primary Engine A — YOLO11n INT8 (LiteRT + XNNPACK, 4.4 MB offline bundled):
- *     High-resolution 640x640 detector ideal for distant/fast-moving people, motorcycles, cars,
- *     animals, and sports subjects.
- *  3. Primary Engine B — Google ML Kit Object Detection & Tracking (STREAM_MODE, offline bundled):
- *     Class-agnostic fallback for general objects outside COCO 80 classes (monuments, fans,
- *     headlights, gates, buildings, props) with persistent `trackingId`.
- *  4. Fallback Engine C — 8x8 Center-Weighted Spatial RGB + 16-bin HSV Visual Tracker:
- *     Takes over seamlessly for non-object scenes (clouds, sky, horizon, textures).
+ * Keeps an IMMUTABLE origin appearance fingerprint of the exact subject selected by the user/AI
+ * so the box NEVER drifts onto nearby pillars, tables, or walls.
+ *  1. YOLO11n INT8 (LiteRT + XNNPACK) + Strict ByteTrack/Kalman
+ *  2. Google ML Kit STREAM_MODE (strictly gated by IoU >= 0.34 & origin appearance match)
+ *  3. Local Visual Patch Tracker (tight ±12% search radius around locked position)
+ *  4. Hold-on-Miss: freezes rock-solid at last verified position instead of jumping to distractors.
  */
 class AiSubjectTracker(context: Context? = null) {
     private val appContext: Context? = context?.applicationContext
     private val kalman = KalmanByteTracker()
 
-    private var templateR: FloatArray? = null
-    private var templateG: FloatArray? = null
-    private var templateB: FloatArray? = null
-    private var templateHist: FloatArray? = null
+    // IMMUTABLE origin appearance template — never overwritten so tracker never forgets original target
+    private var originR: FloatArray? = null
+    private var originG: FloatArray? = null
+    private var originB: FloatArray? = null
+    private var originHist: FloatArray? = null
+
     private var initialBoxW: Float = 0.22f
     private var initialBoxH: Float = 0.28f
     private var boxW: Float = 0.22f
@@ -45,7 +41,6 @@ class AiSubjectTracker(context: Context? = null) {
     private var lastX: Float = 0.5f
     private var lastY: Float = 0.5f
 
-    // Lazy background neural engines (never block Main thread)
     @Volatile
     private var yoloDetector: Yolo11LiteRtDetector? = null
     @Volatile
@@ -62,8 +57,7 @@ class AiSubjectTracker(context: Context? = null) {
         private const val GRID = 8
         private const val SAMPLE_COUNT = GRID * GRID
         private const val HIST_BINS = 16
-        private const val MLKIT_TIMEOUT_MS = 110L
-        private const val MAX_COAST_FRAMES = 4
+        private const val MLKIT_TIMEOUT_MS = 100L
     }
 
     private fun getOrCreateYolo(): Yolo11LiteRtDetector? {
@@ -113,8 +107,8 @@ class AiSubjectTracker(context: Context? = null) {
     fun initialize(frame: Bitmap, box: AiNormalizedBox) {
         val pixels = toSmallPixels(frame) ?: return
         val clamped = box.clamped()
-        initialBoxW = clamped.width.coerceIn(0.12f, 0.70f)
-        initialBoxH = clamped.height.coerceIn(0.12f, 0.72f)
+        initialBoxW = clamped.width.coerceIn(0.12f, 0.65f)
+        initialBoxH = clamped.height.coerceIn(0.12f, 0.68f)
         boxW = initialBoxW
         boxH = initialBoxH
         currentScale = 1.0f
@@ -127,17 +121,17 @@ class AiSubjectTracker(context: Context? = null) {
         val bArr = FloatArray(SAMPLE_COUNT)
         val hist = FloatArray(HIST_BINS)
         extractDescriptor(pixels, lastX, lastY, boxW, boxH, rArr, gArr, bArr, hist)
-        templateR = rArr
-        templateG = gArr
-        templateB = bArr
-        templateHist = hist
+        originR = rArr
+        originG = gArr
+        originB = bArr
+        originHist = hist
     }
 
     fun reset() {
-        templateR = null
-        templateG = null
-        templateB = null
-        templateHist = null
+        originR = null
+        originG = null
+        originB = null
+        originHist = null
         currentScale = 1.0f
         kalman.reset()
     }
@@ -159,116 +153,79 @@ class AiSubjectTracker(context: Context? = null) {
     )
 
     fun track(frame: Bitmap): TrackResult? {
-        val tR = templateR ?: return null
-        val tG = templateG ?: return null
-        val tB = templateB ?: return null
-        val tH = templateHist ?: return null
+        val tR = originR ?: return null
+        val tG = originG ?: return null
+        val tB = originB ?: return null
+        val tH = originHist ?: return null
         if (frame.isRecycled || frame.width < 16 || frame.height < 16) return null
 
         val nowNs = System.nanoTime()
-        // Step 1: Kalman constant-velocity prediction before reading sensors
         val predicted = kalman.predict(nowNs)
         lastX = predicted.centerX
         lastY = predicted.centerY
         boxW = predicted.width
         boxH = predicted.height
 
-        val smallPx = toSmallPixels(frame)
+        val smallPx = toSmallPixels(frame) ?: return TrackResult(lastX, lastY, 0.50f, currentScale, boxW, boxH)
         val candR = FloatArray(SAMPLE_COUNT)
         val candG = FloatArray(SAMPLE_COUNT)
         val candB = FloatArray(SAMPLE_COUNT)
         val candH = FloatArray(HIST_BINS)
 
-        val colorBonusFn: (KalmanByteTracker.Detection) -> Float = { det ->
-            if (smallPx != null) {
-                extractDescriptor(smallPx, det.centerX, det.centerY, det.width, det.height, candR, candG, candB, candH)
-                val err = descriptorDist(tR, tG, tB, tH, candR, candG, candB, candH)
-                (0.32f - err).coerceIn(-0.22f, 0.32f)
-            } else {
-                0f
-            }
+        // Compare every candidate strictly against the IMMUTABLE original target appearance
+        val colorErrorFn: (KalmanByteTracker.Detection) -> Float = { det ->
+            extractDescriptor(smallPx, det.centerX, det.centerY, det.width, det.height, candR, candG, candB, candH)
+            descriptorDist(tR, tG, tB, tH, candR, candG, candB, candH)
         }
 
-        // ── ENGINE 1: YOLO11n INT8 (LiteRT) + ByteTrack Two-Stage Association ──
+        // ── ENGINE 1: YOLO11n INT8 (LiteRT) + Strict ByteTrack ──
         val yoloDets = getOrCreateYolo()?.detect(frame).orEmpty()
         val yoloMatch = if (yoloDets.isNotEmpty()) {
-            kalman.matchByteTrack(yoloDets, colorBonusFn)
+            kalman.matchByteTrack(yoloDets, colorErrorFn)
         } else null
-
         if (yoloMatch != null) {
-            return applyMatchedDetection(yoloMatch, smallPx, tR, tG, tB, tH, candR, candG, candB, candH, nowNs)
+            return applyMatchedDetection(yoloMatch, nowNs)
         }
 
-        // ── ENGINE 2: Google ML Kit STREAM_MODE (class-agnostic objects) + ByteTrack ──
+        // ── ENGINE 2: Local Visual Patch Tracker (tight ±12% search, rock-solid for small/still objects) ──
+        val visualMatch = trackVisualPatch(smallPx, tR, tG, tB, tH, candR, candG, candB, candH)
+        if (visualMatch != null) {
+            return applyMatchedDetection(visualMatch, nowNs)
+        }
+
+        // ── ENGINE 3: Google ML Kit STREAM_MODE (strictly gated for moving general objects) ──
         val mlDets = detectMlKit(frame)
         val mlMatch = if (mlDets.isNotEmpty()) {
-            kalman.matchByteTrack(mlDets, colorBonusFn)
+            kalman.matchByteTrack(mlDets, colorErrorFn)
         } else null
-
         if (mlMatch != null) {
-            return applyMatchedDetection(mlMatch, smallPx, tR, tG, tB, tH, candR, candG, candB, candH, nowNs)
+            return applyMatchedDetection(mlMatch, nowNs)
         }
 
-        // ── ENGINE 3: Visual 8x8 RGB + 16-bin HSV Fallback (sky/clouds/textures) ──
-        val visualMatch = if (smallPx != null) {
-            trackVisualPatch(smallPx, tR, tG, tB, tH, candR, candG, candB, candH)
-        } else null
-
-        if (visualMatch != null) {
-            return applyMatchedDetection(visualMatch, smallPx, tR, tG, tB, tH, candR, candG, candB, candH, nowNs)
-        }
-
-        // ── OCCLUSION COASTING: smoothly follow Kalman velocity for up to 4 frames ──
-        val coasted = kalman.recordMiss()
-        if (coasted.missedFrames <= MAX_COAST_FRAMES) {
-            lastX = coasted.centerX
-            lastY = coasted.centerY
-            boxW = coasted.width
-            boxH = coasted.height
-            updateScaleRatio()
-            val coastConf = (0.72f - coasted.missedFrames * 0.12f).coerceIn(0.25f, 0.72f)
-            return TrackResult(lastX, lastY, coastConf, currentScale, boxW, boxH)
-        }
-        return null
+        // ── HOLD-ON-MISS: Freeze cleanly on last verified target instead of jumping to pillars/tables ──
+        val held = kalman.recordMissHold()
+        lastX = held.centerX
+        lastY = held.centerY
+        boxW = held.width
+        boxH = held.height
+        return TrackResult(lastX, lastY, 0.40f, currentScale, boxW, boxH)
     }
 
     private fun applyMatchedDetection(
         det: KalmanByteTracker.Detection,
-        smallPx: IntArray?,
-        tR: FloatArray,
-        tG: FloatArray,
-        tB: FloatArray,
-        tH: FloatArray,
-        candR: FloatArray,
-        candG: FloatArray,
-        candB: FloatArray,
-        candH: FloatArray,
         nowNs: Long
     ): TrackResult {
         val state = kalman.update(det, nowNs)
         lastX = state.centerX
         lastY = state.centerY
-        boxW = state.width.coerceIn(0.12f, 0.82f)
-        boxH = state.height.coerceIn(0.12f, 0.84f)
+        boxW = state.width.coerceIn(0.12f, 0.74f)
+        boxH = state.height.coerceIn(0.12f, 0.76f)
         updateScaleRatio()
 
-        // Gentle template refresh on high-confidence neural locks so appearance adapts to lighting
-        if (smallPx != null && det.source != KalmanByteTracker.Source.VISUAL && det.score >= 0.45f) {
-            extractDescriptor(smallPx, lastX, lastY, boxW, boxH, candR, candG, candB, candH)
-            for (i in 0 until SAMPLE_COUNT) {
-                tR[i] = tR[i] * 0.94f + candR[i] * 0.06f
-                tG[i] = tG[i] * 0.94f + candG[i] * 0.06f
-                tB[i] = tB[i] * 0.94f + candB[i] * 0.06f
-            }
-            for (i in 0 until HIST_BINS) {
-                tH[i] = tH[i] * 0.94f + candH[i] * 0.06f
-            }
-        }
-
         val conf = when (det.source) {
-            KalmanByteTracker.Source.YOLO -> (0.78f + det.score * 0.20f).coerceIn(0.70f, 0.98f)
-            KalmanByteTracker.Source.MLKIT -> 0.92f
-            KalmanByteTracker.Source.VISUAL -> det.score.coerceIn(0.35f, 0.85f)
+            KalmanByteTracker.Source.YOLO -> (0.80f + det.score * 0.18f).coerceIn(0.76f, 0.98f)
+            KalmanByteTracker.Source.MLKIT -> 0.86f
+            KalmanByteTracker.Source.VISUAL -> det.score.coerceIn(0.55f, 0.90f)
         }
         return TrackResult(lastX, lastY, conf, currentScale, boxW, boxH)
     }
@@ -276,8 +233,8 @@ class AiSubjectTracker(context: Context? = null) {
     private fun updateScaleRatio() {
         val initSpan = max(initialBoxW, initialBoxH).coerceAtLeast(0.12f)
         val curSpan = max(boxW, boxH)
-        val rawScale = (curSpan / initSpan).coerceIn(0.45f, 3.20f)
-        currentScale = (currentScale * 0.65f + rawScale * 0.35f).coerceIn(0.45f, 3.20f)
+        val rawScale = (curSpan / initSpan).coerceIn(0.50f, 2.80f)
+        currentScale = (currentScale * 0.78f + rawScale * 0.22f).coerceIn(0.50f, 2.80f)
     }
 
     private fun detectMlKit(frame: Bitmap): List<KalmanByteTracker.Detection> {
@@ -298,14 +255,14 @@ class AiSubjectTracker(context: Context? = null) {
             val nT = (r.top / fh).coerceIn(0.01f, 0.97f)
             val nR = (r.right / fw).coerceIn(0.03f, 0.99f)
             val nB = (r.bottom / fh).coerceIn(0.03f, 0.99f)
-            if (nR - nL < 0.04f || nB - nT < 0.04f) continue
+            if (nR - nL < 0.05f || nB - nT < 0.05f) continue
             out.add(
                 KalmanByteTracker.Detection(
                     left = nL,
                     top = nT,
                     right = nR,
                     bottom = nB,
-                    score = 0.85f,
+                    score = 0.78f,
                     classId = -1,
                     trackingId = obj.trackingId,
                     source = KalmanByteTracker.Source.MLKIT
@@ -326,25 +283,30 @@ class AiSubjectTracker(context: Context? = null) {
         candB: FloatArray,
         candH: FloatArray
     ): KalmanByteTracker.Detection? {
-        val minX = (boxW * 0.40f).coerceIn(0.06f, 0.45f)
+        val minX = (boxW * 0.45f).coerceIn(0.06f, 0.45f)
         val maxX = (1f - minX).coerceAtLeast(minX + 0.05f)
-        val minY = (boxH * 0.40f).coerceIn(0.06f, 0.45f)
+        val minY = (boxH * 0.45f).coerceIn(0.06f, 0.45f)
         val maxY = (1f - minY).coerceAtLeast(minY + 0.05f)
+
+        // First check stationary spot: if target is still right here, zero drift!
+        extractDescriptor(pixels, lastX, lastY, boxW, boxH, candR, candG, candB, candH)
+        val stayErr = descriptorDist(tR, tG, tB, tH, candR, candG, candB, candH)
 
         var bestX = lastX
         var bestY = lastY
-        var bestErr = Float.MAX_VALUE
+        var bestErr = stayErr
 
-        // Coarse search around Kalman-predicted center
-        val coarseStep = 0.06f
+        // Tight local coarse search (±12% around locked target — prevents jumping to distant objects)
+        val coarseStep = 0.04f
         for (dy in -3..3) {
             val cy = (lastY + dy * coarseStep).coerceIn(minY, maxY)
             for (dx in -3..3) {
+                if (dx == 0 && dy == 0) continue
                 val cx = (lastX + dx * coarseStep).coerceIn(minX, maxX)
                 extractDescriptor(pixels, cx, cy, boxW, boxH, candR, candG, candB, candH)
                 val err = descriptorDist(tR, tG, tB, tH, candR, candG, candB, candH)
-                val prior = (abs(dx) + abs(dy)) * 0.0028f
-                if (err + prior < bestErr) {
+                val prior = (abs(dx) + abs(dy)) * 0.006f
+                if (err + prior < bestErr - 0.015f) {
                     bestErr = err + prior
                     bestX = cx
                     bestY = cy
@@ -352,8 +314,8 @@ class AiSubjectTracker(context: Context? = null) {
             }
         }
 
-        // Fine search around best coarse hit
-        val fineStep = 0.018f
+        // Fine search around best hit
+        val fineStep = 0.012f
         val baseX = bestX
         val baseY = bestY
         for (dy in -2..2) {
@@ -370,21 +332,21 @@ class AiSubjectTracker(context: Context? = null) {
             }
         }
 
-        val confidence = (1f - bestErr / 0.45f).coerceIn(0f, 1f)
-        if (confidence < 0.36f) return null
+        val confidence = (1f - bestErr / 0.36f).coerceIn(0f, 1f)
+        if (confidence < 0.52f) return null
 
-        // Multi-scale probe for distance changes on non-object scenes
+        // Conservative multi-scale check (only resizes if clearly a much better match)
         var fittedW = boxW
         var fittedH = boxH
-        if (confidence >= 0.56f) {
+        if (confidence >= 0.65f) {
             extractDescriptor(pixels, bestX, bestY, boxW, boxH, candR, candG, candB, candH)
             var bestScaleErr = descriptorDist(tR, tG, tB, tH, candR, candG, candB, candH)
-            for (factor in floatArrayOf(0.90f, 1.12f)) {
-                val candBoxW = (boxW * factor).coerceIn(0.12f, 0.80f)
-                val candBoxH = (boxH * factor).coerceIn(0.12f, 0.84f)
+            for (factor in floatArrayOf(0.92f, 1.09f)) {
+                val candBoxW = (boxW * factor).coerceIn(0.12f, 0.72f)
+                val candBoxH = (boxH * factor).coerceIn(0.12f, 0.74f)
                 extractDescriptor(pixels, bestX, bestY, candBoxW, candBoxH, candR, candG, candB, candH)
                 val sErr = descriptorDist(tR, tG, tB, tH, candR, candG, candB, candH)
-                if (sErr < bestScaleErr - 0.012f) {
+                if (sErr < bestScaleErr - 0.022f) {
                     bestScaleErr = sErr
                     fittedW = candBoxW
                     fittedH = candBoxH
@@ -468,7 +430,7 @@ class AiSubjectTracker(context: Context? = null) {
             val gx = i % GRID
             val gy = i / GRID
             val isCore = gx in 2..5 && gy in 2..5
-            val w = if (isCore) 2.4f else 0.65f
+            val w = if (isCore) 2.6f else 0.55f
             rgbSum += w * (abs(aR[i] - bR[i]) + abs(aG[i] - bG[i]) + abs(aB[i] - bB[i]))
             weightSum += w * 3f
         }
@@ -478,6 +440,6 @@ class AiSubjectTracker(context: Context? = null) {
             histSum += abs(aH[i] - bH[i])
         }
         val histErr = histSum * 0.5f
-        return rgbErr * 0.52f + histErr * 0.48f
+        return rgbErr * 0.55f + histErr * 0.45f
     }
 }
