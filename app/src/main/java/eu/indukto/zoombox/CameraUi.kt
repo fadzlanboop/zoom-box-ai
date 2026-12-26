@@ -2730,7 +2730,7 @@ fun CameraActiveScreen(
                 aiScope.launch { AiSoundFx.playTing() }
             }
             if (aiFramingState.autoZoomEnabled && !isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
-                runCatching { viewModel.setZoom(cur.suggestedZoom.coerceIn(1f, 5f)) }
+                runCatching { viewModel.setZoom(cur.suggestedZoom.coerceIn(1.25f, 5f)) }
             }
             if (aiFramingState.autoZoomEnabled && kotlin.math.abs(cur.suggestedEv) >= 0.2f) {
                 runCatching { viewModel.setExposure(cur.suggestedEv.coerceIn(-2.0f, 2.0f)) }
@@ -2863,11 +2863,11 @@ fun CameraActiveScreen(
                                     val updatedAngles = curSub.angles.mapIndexed { idx, ang ->
                                         val newZ = if (idx == 0) {
                                             val span = kotlin.math.max(finalBox.width, finalBox.height)
-                                            if (span < 0.30f) kotlin.math.max(ang.zoom, adaptiveZ).coerceIn(1.0f, 4.2f)
-                                            else if (span > 0.58f) kotlin.math.min(ang.zoom, adaptiveZ).coerceIn(1.0f, 1.4f)
-                                            else adaptiveZ
-                                        } else ang.zoom
-                                        val mm = (23f * newZ + 0.5f).toInt().coerceAtLeast(23)
+                                            if (span < 0.30f) kotlin.math.max(ang.zoom, adaptiveZ).coerceIn(1.25f, 4.2f)
+                                            else if (span > 0.58f) kotlin.math.min(ang.zoom, adaptiveZ).coerceIn(1.25f, 1.50f)
+                                            else adaptiveZ.coerceIn(1.25f, 4.2f)
+                                        } else ang.zoom.coerceIn(1.25f, 4.5f)
+                                        val mm = (23f * newZ + 0.5f).toInt().coerceAtLeast(29)
                                         val newLabel = ang.label.replace(Regex("""\b\d{2,3}\s*mm\b""", RegexOption.IGNORE_CASE), "${mm}mm")
                                         ang.copy(box = finalBox, zoom = newZ, label = newLabel)
                                     }
@@ -2889,7 +2889,8 @@ fun CameraActiveScreen(
                                     aiScope.launch { AiSoundFx.playTick() }
                                 }
                                 if (aiFramingState.autoZoomEnabled && !isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
-                                    runCatching { viewModel.setZoom(anchoredFraming.suggestedZoom.coerceIn(1.0f, 4.2f)) }
+                                    // Always enforce >= 1.25x (~29mm) so the signature white ZoomBox frame is ALWAYS visible on AI Guide / AI Object
+                                    runCatching { viewModel.setZoom(anchoredFraming.suggestedZoom.coerceIn(1.25f, 4.2f)) }
                                 }
                                 aiFramingState = aiFramingState.copy(
                                     stage = AiFlowStage.ALIGN_CAMERA,
@@ -2924,7 +2925,7 @@ fun CameraActiveScreen(
             if (aiFramingState.stage != AiFlowStage.ALIGN_CAMERA && aiFramingState.stage != AiFlowStage.LOCKED) {
                 return@LaunchedEffect
             }
-            val initialAiZoom = viewModel.digitalZoomRatio.value.coerceIn(1.0f, 4.2f)
+            val initialAiZoom = viewModel.digitalZoomRatio.value.coerceIn(1.25f, 4.2f)
             var lastAutoZoom = initialAiZoom
             var userOverrodeZoom = false
             var scaleConfirmFrames = 0
@@ -2955,8 +2956,8 @@ fun CameraActiveScreen(
                             scaleConfirmFrames = 0
                         }
                         if (scaleConfirmFrames >= 6) {
-                            val targetLiveZoom = (initialAiZoom / sr).coerceIn(1.0f, 4.2f)
-                            val steppedZoom = (lastAutoZoom + (targetLiveZoom - lastAutoZoom) * 0.14f).coerceIn(1.0f, 4.2f)
+                            val targetLiveZoom = (initialAiZoom / sr).coerceIn(1.22f, 4.2f)
+                            val steppedZoom = (lastAutoZoom + (targetLiveZoom - lastAutoZoom) * 0.14f).coerceIn(1.22f, 4.2f)
                             if (kotlin.math.abs(steppedZoom - lastAutoZoom) >= 0.10f) {
                                 lastAutoZoom = steppedZoom
                                 runCatching { viewModel.setZoom(steppedZoom) }
@@ -3207,7 +3208,7 @@ fun CameraActiveScreen(
                 val updated = cur.copy(selectedAngleIndex = safeIdx)
                 aiFramingState = aiFramingState.copy(result = updated)
                 if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
-                    runCatching { viewModel.setZoom(updated.suggestedZoom.coerceIn(1f, 5f)) }
+                    runCatching { viewModel.setZoom(updated.suggestedZoom.coerceIn(1.25f, 5f)) }
                 }
             },
             onUndoZoom = { prevZoom ->
@@ -3370,7 +3371,7 @@ fun CameraActiveScreen(
                     val safeIdx = idx.coerceIn(0, cur.angles.lastIndex)
                     val updated = cur.copy(selectedAngleIndex = safeIdx)
                     aiFramingState = aiFramingState.copy(result = updated)
-                    viewModel.setZoom(updated.suggestedZoom.coerceIn(1f, 5f))
+                    viewModel.setZoom(updated.suggestedZoom.coerceIn(1.25f, 5f))
                 },
                 onApplyLook = { lookId ->
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)

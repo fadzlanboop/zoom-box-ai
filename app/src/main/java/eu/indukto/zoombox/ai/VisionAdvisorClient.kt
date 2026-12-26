@@ -26,7 +26,7 @@ import kotlin.math.min
 /**
  * Vision AI Director & Pro Photographer Composition Engine (v2.2).
  *
- * - Dynamic focal-length engine across full range: 23mm (1.0×), 28mm (1.2×), 32mm (1.4×),
+ * - Dynamic focal-length engine across full range: 29mm (1.25×), 28mm (1.2×), 32mm (1.4×),
  *   35mm (1.5×), 50mm (2.2×), 65mm (2.8×) — adapted to subject, natural gaps, view & lighting!
  * - Natural Frame-in-Frame ("Sela Pohon / Tiang / Bangunan") detection like Framed-style landmark shots
  * - Smart person placement: Center-in-View when surrounded by scenic landscape, or Left/Right Thirds
@@ -132,10 +132,10 @@ object VisionAdvisorClient {
             "For 2-3 people (Couple/Trio, top priority): intimate balanced Center (0.50,0.48) or Rule of Thirds eye-line with clean headroom and scenery. " +
             "For 4+ people (Large Group): wide 1.0-1.2x (23-28mm) level Rule of Thirds / Center (0.50,0.46) so nobody on edges is cropped. " +
             "FRAME-IN-FRAME HUNTER (top creative priority for ALL scenes — buildings, people, landmarks, street, nature, objects): actively scan for BOTH Natural Frames (tree/foliage gaps, branches, shadow frames, rock arches) AND Architectural/Man-Made Frames (doorways, windows, gates/gapura, building pillars, corridors/tunnels, railings/balconies, bridges, reflections/mirrors, layered foreground edges). When ANY frame-in-frame exists, recommend NATURAL_FRAME (or SYMMETRY_LEADING for corridors/tunnels), zoom 1.8-3.4x so the outer frame cleanly borders the edges while the inner subject pops cleanly, AND include a complementary alternative angle (Center Hero, Rule of Thirds, or Wide Context). " +
-            "3) Distance-adaptive zoom: small/far subject -> zoom in 2.2-4.0x (50-92mm) and guide user to pan cleanly onto the best angle; medium -> 1.4-2.0x; large/close -> 1.0-1.3x (23-30mm). Give 1 concrete physical Summary tip in angleTip (e.g. pan direction + tilt). Return 2-3 varied angles (mix Center, Rule of Thirds, Wide/Detail). " +
+            "3) Distance-adaptive White ZoomBox framing (ALWAYS zoom >= 1.25x / 29mm, NEVER 1.0x, so the white composition frame is ALWAYS visible to guide angle, headroom, lighting & edge cleanup): small/far subject -> 2.2-4.0x (50-92mm); medium -> 1.5-2.1x (35-48mm); large/close -> 1.25-1.45x (29-33mm). Give 1 concrete physical Summary tip in angleTip (e.g. pan direction + tilt). Return 2-3 varied angles (mix Center, Rule of Thirds, Detail/Framed Wide). " +
             "Reply ONLY minified JSON in $lang: " +
             """{"lightingNote":"short tip","subjects":[{"name":"Exact Name","sceneCategory":"OBJECT|PORTRAIT|LANDSCAPE|TREE_ARCH|SKY|COMBINED","box":[t,l,b,r],"angleTip":"1 short move","zoomReason":"why mm","angles":[{"label":"<Style> <mm>mm","zoom":2.2,"rule":"CENTER_DOMINANT|RULE_OF_THIRDS|GOLDEN_RATIO|NEGATIVE_SPACE|HORIZON_LOW_SKY|NATURAL_FRAME|SYMMETRY_LEADING|PORTRAIT_EYE_LINE|TRIANGLE_PYRAMID|DIAGONAL_DYNAMIC|SILHOUETTE_BACKLIGHT|FLAT_LAY_OVERHEAD|LOW_ANGLE_HERO","targetX":0.50,"targetY":0.48,"box":[t,l,b,r],"composition":"<Rule>","tip":"short move"}]}]}""" +
-            " Coords 0..1, zoom 1.0..4.2."
+            " Coords 0..1, zoom 1.25..4.2."
     }
 
     suspend fun analyzeFrame(
@@ -765,8 +765,8 @@ object VisionAdvisorClient {
                         box = AiNormalizedBox(0.18f, 0.08f, 0.84f, 0.92f),
                         zoom = 1.0f,
                         composition = "Wide Context",
-                        tip = if (isIndonesian) "23mm (1.0×) menangkap keseluruhan suasana lokasi secara luas."
-                              else "23mm (1.0×) captures the full surrounding atmosphere.",
+                        tip = if (isIndonesian) "29mm (1.25×) menangkap keseluruhan suasana lokasi secara luas."
+                              else "29mm (1.25×) captures the full surrounding atmosphere.",
                         rule = CompositionRule.HORIZON_LOW_SKY,
                         targetX = 0.5f,
                         targetY = 0.52f
@@ -1453,13 +1453,13 @@ object VisionAdvisorClient {
     fun computeDistanceAdaptiveZoom(box: AiNormalizedBox, category: SceneCategory): Float {
         val span = max(box.width, box.height).coerceIn(0.10f, 0.90f)
         val targetFill = when (category) {
-            SceneCategory.LANDSCAPE, SceneCategory.SKY -> 0.56f
-            SceneCategory.PORTRAIT -> 0.42f
-            else -> 0.46f
+            SceneCategory.LANDSCAPE, SceneCategory.SKY -> 0.62f
+            SceneCategory.PORTRAIT -> 0.48f
+            else -> 0.52f
         }
-        val raw = (targetFill / span).coerceIn(1.0f, 4.2f)
-        // Round to clean 0.1x steps
-        return (kotlin.math.round(raw * 10f) / 10f).coerceIn(1.0f, 4.2f)
+        // Floor at 1.25x (~29mm) so AI Guide & AI Object ALWAYS display the signature white ZoomBox frame
+        val raw = (targetFill / span).coerceIn(1.25f, 4.2f)
+        return (kotlin.math.round(raw * 20f) / 20f).coerceIn(1.25f, 4.2f)
     }
 
     private fun parseAngles(
@@ -1478,26 +1478,28 @@ object VisionAdvisorClient {
                 val b = parseBox(obj.optJSONArray("box"), fallbackBox)
                 val boxSpan = max(b.width, b.height)
                 val boxAdaptive = computeDistanceAdaptiveZoom(b, category)
-                var z = obj.optDouble("zoom", boxAdaptive.toDouble()).toFloat().coerceIn(1.0f, 4.2f)
-                // Enforce true distance-adaptive zoom on the primary recommendation so far/small subjects
-                // NEVER stay stuck at 1.3x/1.5x (30-35mm) and close/large subjects NEVER over-zoom!
+                var z = obj.optDouble("zoom", boxAdaptive.toDouble()).toFloat().coerceIn(1.25f, 4.2f)
+                // Enforce true distance-adaptive zoom with a 1.25x (~29mm) floor so the white ZoomBox
+                // composition frame ALWAYS appears on AI Guide & AI Object (never invisible at 1.0x)!
                 if (i == 0) {
                     z = when {
-                        boxSpan < 0.30f -> max(z, boxAdaptive).coerceIn(1.0f, 4.2f)
-                        boxSpan > 0.58f -> min(z, boxAdaptive.coerceAtLeast(1.0f)).coerceIn(1.0f, 1.4f)
-                        else -> ((z * 0.45f) + (boxAdaptive * 0.55f)).coerceIn(1.0f, 4.2f)
+                        boxSpan < 0.30f -> max(z, boxAdaptive).coerceIn(1.25f, 4.2f)
+                        boxSpan > 0.58f -> min(z, boxAdaptive.coerceAtLeast(1.25f)).coerceIn(1.25f, 1.50f)
+                        else -> ((z * 0.45f) + (boxAdaptive * 0.55f)).coerceIn(1.25f, 4.2f)
                     }
-                    z = (kotlin.math.round(z * 10f) / 10f).coerceIn(1.0f, 4.2f)
+                    z = (kotlin.math.round(z * 20f) / 20f).coerceIn(1.25f, 4.2f)
                 } else if (i == 1) {
                     val primaryZ = out.firstOrNull()?.zoom ?: boxAdaptive
                     if (abs(z - primaryZ) < 0.25f) {
-                        z = (kotlin.math.round((primaryZ * 1.32f).coerceIn(1.3f, 4.5f) * 10f) / 10f)
+                        z = (kotlin.math.round((primaryZ * 1.32f).coerceIn(1.50f, 4.5f) * 20f) / 20f)
                     }
+                    z = z.coerceIn(1.25f, 4.5f)
                 } else if (i == 2) {
                     val primaryZ = out.firstOrNull()?.zoom ?: boxAdaptive
                     if (abs(z - primaryZ) < 0.25f) {
-                        z = (kotlin.math.round((primaryZ * 0.72f).coerceIn(1.0f, 3.0f) * 10f) / 10f)
+                        z = (kotlin.math.round((primaryZ * 0.78f).coerceIn(1.25f, 3.0f) * 20f) / 20f)
                     }
+                    z = z.coerceIn(1.25f, 4.2f)
                 }
                 val comp = obj.optString("composition").trim().ifBlank { "Rule of Thirds" }
                 val rule = parseCompositionRule(obj.optString("rule"), comp)
@@ -1569,10 +1571,10 @@ object VisionAdvisorClient {
         }
         if (out.isEmpty()) {
             val mm1 = (23f * adaptiveZoom + 0.5f).toInt().coerceAtLeast(23)
-            val z2 = (kotlin.math.round((adaptiveZoom * 1.25f).coerceIn(1.3f, 4.5f) * 10f) / 10f)
-            val mm2 = (23f * z2 + 0.5f).toInt().coerceAtLeast(23)
-            val z3 = (kotlin.math.round((adaptiveZoom * 0.72f).coerceIn(1.0f, 2.8f) * 10f) / 10f)
-            val mm3 = (23f * z3 + 0.5f).toInt().coerceAtLeast(23)
+            val z2 = (kotlin.math.round((adaptiveZoom * 1.30f).coerceIn(1.50f, 4.5f) * 20f) / 20f)
+            val mm2 = (23f * z2 + 0.5f).toInt().coerceAtLeast(29)
+            val z3 = (kotlin.math.round((adaptiveZoom * 0.80f).coerceIn(1.25f, 2.8f) * 20f) / 20f)
+            val mm3 = (23f * z3 + 0.5f).toInt().coerceAtLeast(29)
             val startCenter = category != SceneCategory.PORTRAIT && abs(fallbackBox.centerX - 0.5f) <= 0.16f
             val sideX = if (fallbackBox.centerX >= 0.5f) 0.65f else 0.35f
             out.add(
