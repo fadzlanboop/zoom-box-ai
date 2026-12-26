@@ -1,4 +1,4 @@
-﻿package eu.indukto.zoombox.color
+package eu.indukto.zoombox.color
 
 import android.content.Context
 import android.net.Uri
@@ -103,6 +103,29 @@ object UserLutStore {
             null
         } finally {
             // A no-op after a successful move, and the whole point otherwise.
+            temp.delete()
+        }
+    }
+
+    /**
+     * Writes an AI-synthesized Adobe `.cube` 3D LUT string directly into `filesDir/luts/`,
+     * validates it through [CubeLutParser.parse] before keeping, and returns its `user:` path.
+     */
+    fun importRawCubeText(context: Context, baseTitle: String, cubeContent: String): String? {
+        val target = dir(context)
+        val temp = File(target, ".dna-${System.nanoTime()}.tmp")
+        return try {
+            if (!target.exists() && !target.mkdirs()) return null
+            temp.writeText(cubeContent, Charsets.UTF_8)
+            CubeLutParser.parse(temp)
+            val safeBase = baseTitle.lowercase().replace(Regex("[^a-z0-9_]+"), "_").trim('_').ifBlank { "dna_look" }
+            val name = uniqueName("$safeBase$SUFFIX", existingNames(context))
+            Files.move(temp.toPath(), File(target, name).toPath())
+            pathFor(name)
+        } catch (e: Exception) {
+            Log.e("UserLutStore", "Failed to save AI Color-DNA LUT", e)
+            null
+        } finally {
             temp.delete()
         }
     }

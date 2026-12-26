@@ -1,4 +1,4 @@
-﻿package eu.indukto.zoombox
+package eu.indukto.zoombox
 
 import androidx.activity.compose.BackHandler
 import android.widget.Toast
@@ -139,6 +139,7 @@ private fun SettingsContent(
     val autoFilterMode by viewModel.autoFilterMode.collectAsState()
     val autoSwitchTelephoto by viewModel.autoSwitchTelephoto.collectAsState()
     val aiBestShotEnabled by viewModel.aiBestShotEnabled.collectAsState()
+    val nightHdrFusionEnabled by viewModel.nightHdrFusionEnabled.collectAsState()
     val showGridLines by viewModel.showGridLines.collectAsState()
     val shutterSoundEnabled by viewModel.shutterSoundEnabled.collectAsState()
     val doubleExposureActive by viewModel.doubleExposureActive.collectAsState()
@@ -598,6 +599,23 @@ private fun SettingsContent(
                             onCheckedChange = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 viewModel.toggleAiBestShot()
+                            }
+                        )
+                        CardDivider()
+                        SettingsSwitchRow(
+                            icon = Icons.Rounded.AutoAwesome,
+                            label = if (isIndonesian) "Night / HDR 3-Frame Fusion" else "Night / HDR 3-Frame Fusion",
+                            subtitle = if (isIndonesian) {
+                                "Di cahaya rendah, gabungkan 3 frame cepat on-device untuk menekan noise bayangan & menjaga detail langit."
+                            } else {
+                                "In low light, fuses 3 rapid frames on-device to suppress shadow noise while preserving highlights."
+                            },
+                            checked = nightHdrFusionEnabled,
+                            enabled = true,
+                            testTag = "night_hdr_fusion_switch",
+                            onCheckedChange = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.toggleNightHdrFusion()
                             }
                         )
                     }

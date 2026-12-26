@@ -1023,7 +1023,8 @@ fun AiViewfinderOverlay(
     activeLensRole: LensRole = LensRole.PRIMARY,
     onSwitchLens: (LensRole) -> Unit = {},
     onSwitchAlignSubject: (Int) -> Unit = {},
-    onLockSubject: (Int) -> Unit = {}
+    onLockSubject: (Int) -> Unit = {},
+    onApplyEvNudge: (Float) -> Unit = {}
 ) {
     val animatedRollState = animateFloatAsState(
         targetValue = levelState.rollDegrees,
@@ -1252,6 +1253,84 @@ fun AiViewfinderOverlay(
     BoxWithConstraints(modifier = modifier) {
         val containerW = maxWidth
         val containerH = maxHeight
+
+        // 00-A. AI Clutter Radar subtle edge highlight (only offending border(s), zero viewfinder clutter)
+        val clutter = aiState.clutterAlert
+        val showClutterEdges = (aiState.stage == AiFlowStage.ALIGN_CAMERA || aiState.stage == AiFlowStage.LOCKED) &&
+            aiState.clutterRadarEnabled && clutter.hasAlert
+        if (showClutterEdges) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strip = 5.dp.toPx()
+                val warnCol = Color(0xCCFB7185)
+                if (clutter.leftEdge) {
+                    drawRect(color = warnCol, topLeft = Offset.Zero, size = Size(strip, size.height))
+                }
+                if (clutter.rightEdge) {
+                    drawRect(color = warnCol, topLeft = Offset(size.width - strip, 0f), size = Size(strip, size.height))
+                }
+                if (clutter.topEdge || clutter.poleBehindHead) {
+                    drawRect(color = warnCol, topLeft = Offset.Zero, size = Size(size.width, strip))
+                }
+                if (clutter.bottomEdge) {
+                    drawRect(color = warnCol, topLeft = Offset(0f, size.height - strip), size = Size(size.width, strip))
+                }
+            }
+        }
+
+        // 00-B. Single-Slot Smart AI Coach Pill (Priority: Predictive Moment > Clutter Radar > Lighting Coach)
+        val activeStageForCoach = aiState.stage == AiFlowStage.ALIGN_CAMERA || aiState.stage == AiFlowStage.LOCKED
+        val coachText: String? = when {
+            aiState.stage == AiFlowStage.LOCKED && aiState.autoShutterEnabled &&
+                (if (isIndonesian) aiState.momentStatus.statusId else aiState.momentStatus.statusEn).isNotBlank() ->
+                if (isIndonesian) aiState.momentStatus.statusId else aiState.momentStatus.statusEn
+            activeStageForCoach && aiState.clutterRadarEnabled && clutter.hasAlert ->
+                if (isIndonesian) clutter.messageId else clutter.messageEn
+            activeStageForCoach && aiState.lightingCoach.hasCoachTip ->
+                if (isIndonesian) aiState.lightingCoach.tipId else aiState.lightingCoach.tipEn
+            else -> null
+        }
+        val coachIsClutter = activeStageForCoach && aiState.clutterRadarEnabled && clutter.hasAlert &&
+            !(aiState.stage == AiFlowStage.LOCKED && aiState.autoShutterEnabled && aiState.momentStatus.statusId.isNotBlank())
+        val coachEvNudge = if (!coachIsClutter && activeStageForCoach && aiState.lightingCoach.hasCoachTip) {
+            aiState.lightingCoach.suggestedEvNudge
+        } else 0f
+
+        AnimatedVisibility(
+            visible = coachText != null,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 12.dp, start = 14.dp, end = 14.dp)
+        ) {
+            coachText?.let { msg ->
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (coachIsClutter) Color(0xD92B0E14) else Color(0xCC11141C))
+                        .border(
+                            width = 1.dp,
+                            color = if (coachIsClutter) Color(0xFFFB7185).copy(alpha = 0.75f) else AccentYellow.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable(enabled = kotlin.math.abs(coachEvNudge) >= 0.15f) {
+                            onApplyEvNudge(coachEvNudge)
+                        }
+                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = msg,
+                        color = if (coachIsClutter) Color(0xFFFFE4E6) else Color.White.copy(alpha = 0.94f),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
 
         // 00. Brief floating pop-up toast after AI lock auto-dismisses overlay & rainbow border
         AnimatedVisibility(

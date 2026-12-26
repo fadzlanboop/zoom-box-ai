@@ -237,7 +237,11 @@ data class AiFramingUiState(
     val autoEvApplied: Float? = null,
     val directorPreset: AiDirectorPreset = AiDirectorPreset.AUTO,
     val liveScoutEnabled: Boolean = true,
-    val scoutCandidate: AiLiveScoutCandidate? = null
+    val scoutCandidate: AiLiveScoutCandidate? = null,
+    val clutterRadarEnabled: Boolean = true,
+    val clutterAlert: AiClutterAlert = AiClutterAlert(),
+    val lightingCoach: AiLightingCoachTip = AiLightingCoachTip(),
+    val momentStatus: AiMomentStatus = AiMomentStatus()
 ) {
     val autoFilterEnabled: Boolean get() = autoFilterMode != AutoFilterMode.OFF
     val isLoading: Boolean get() = stage == AiFlowStage.SCANNING

@@ -1,4 +1,4 @@
-﻿@file:Suppress(
+@file:Suppress(
     "unused",
     "UnusedImport",
     "UnusedImports",
@@ -2502,6 +2502,7 @@ fun CameraActiveScreen(
     val persistedAutoFilterMode by viewModel.autoFilterMode.collectAsState()
     val autoSwitchTelephoto by viewModel.autoSwitchTelephoto.collectAsState()
     val aiBestShotEnabled by viewModel.aiBestShotEnabled.collectAsState()
+    val nightHdrFusionEnabled by viewModel.nightHdrFusionEnabled.collectAsState()
     var activeReferenceClone by remember { mutableStateOf<AiReferenceCloneStyle?>(null) }
     var liveAmbientLuma by remember { mutableFloatStateOf(0.55f) }
     LaunchedEffect(hardwareProfile) {
@@ -2719,6 +2720,7 @@ fun CameraActiveScreen(
         val aiScope = rememberCoroutineScope()
         val snapshotProviderRef = remember { mutableStateOf<(() -> Bitmap?)?>(null) }
         var aiFramingState by remember { mutableStateOf(AiFramingUiState()) }
+        val aiContext = LocalContext.current
         var ghostState by remember { mutableStateOf(GhostOverlayState()) }
         LaunchedEffect(ghostState.bitmap) {
             val bmp = ghostState.bitmap
@@ -2736,7 +2738,6 @@ fun CameraActiveScreen(
             }
         }
         var beforeScanBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-        val aiContext = LocalContext.current
         val subjectTracker = remember(aiContext) { AiSubjectTracker(aiContext.applicationContext) }
         androidx.compose.runtime.DisposableEffect(subjectTracker) {
             onDispose { subjectTracker.close() }
@@ -2824,6 +2825,86 @@ fun CameraActiveScreen(
             contract = ActivityResultContracts.GetContent(),
             onResult = loadGhostUri
         )
+        val momentAnticipator = remember { eu.indukto.zoombox.ai.AiMomentAnticipator() }
+        val colorDnaPickerLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.GetContent()
+        ) { uri ->
+            if (uri != null) {
+                aiScope.launch(Dispatchers.IO) {
+                    val isIdDna = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+                    val bmp = runCatching {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        aiContext.contentResolver.openInputStream(uri)?.use {
+                            BitmapFactory.decodeStream(it, null, bounds)
+                        }
+                        val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                        var sample = 1
+                        while (maxSide / sample > 512) sample *= 2
+                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        aiContext.contentResolver.openInputStream(uri)?.use {
+                            BitmapFactory.decodeStream(it, null, opts)
+                        }
+                    }.getOrNull()
+                    if (bmp != null) {
+                        val stamp = java.text.SimpleDateFormat("HHmm", java.util.Locale.US).format(java.util.Date())
+                        val createdId = viewModel.createAndActivateColorDnaLook(
+                            context = aiContext,
+                            bitmap = bmp,
+                            displayName = "AI DNA $stamp"
+                        )
+                        runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                        withContext(Dispatchers.Main) {
+                            if (createdId != null) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                aiFramingState = aiFramingState.copy(
+                                    successToast = if (isIdDna) "🎨 3D LUT Color-DNA aktif!
+Filter tersimpan di daftar Look"
+                                                   else "🎨 Color-DNA 3D LUT active!
+Saved to your Look catalog"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Lightweight 650ms AI Clutter Radar + Lighting Direction Coach loop (runs ONLY during ALIGN_CAMERA / LOCKED)
+        LaunchedEffect(aiFramingState.stage, aiFramingState.clutterRadarEnabled, selectedPhoto) {
+            if (selectedPhoto != null ||
+                (aiFramingState.stage != AiFlowStage.ALIGN_CAMERA && aiFramingState.stage != AiFlowStage.LOCKED)
+            ) {
+                momentAnticipator.reset()
+                if (aiFramingState.clutterAlert.hasAlert || aiFramingState.lightingCoach.hasCoachTip || aiFramingState.momentStatus.statusId.isNotBlank()) {
+                    aiFramingState = aiFramingState.copy(
+                        clutterAlert = eu.indukto.zoombox.ai.AiClutterAlert(),
+                        lightingCoach = eu.indukto.zoombox.ai.AiLightingCoachTip(),
+                        momentStatus = eu.indukto.zoombox.ai.AiMomentStatus()
+                    )
+                }
+                return@LaunchedEffect
+            }
+            kotlinx.coroutines.delay(350L)
+            while (aiFramingState.stage == AiFlowStage.ALIGN_CAMERA || aiFramingState.stage == AiFlowStage.LOCKED) {
+                val snap = withContext(Dispatchers.Main) { snapshotProviderRef.value?.invoke() }
+                if (snap != null) {
+                    val isIdCoach = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+                    val curBox = aiFramingState.result?.box
+                    val curCat = aiFramingState.result?.sceneCategory
+                    val (clutterRes, lightRes) = withContext(Dispatchers.Default) {
+                        val cl = if (aiFramingState.clutterRadarEnabled) {
+                            eu.indukto.zoombox.ai.AiClutterRadar.analyzeFrame(snap, curBox, curCat, isIdCoach)
+                        } else eu.indukto.zoombox.ai.AiClutterAlert()
+                        val lt = eu.indukto.zoombox.ai.AiLightingCoach.evaluate(snap, isIdCoach)
+                        cl to lt
+                    }
+                    aiFramingState = aiFramingState.copy(
+                        clutterAlert = clutterRes,
+                        lightingCoach = lightRes
+                    )
+                }
+                kotlinx.coroutines.delay(650L)
+            }
+        }
         val launchGhostPicker: () -> Unit = {
             runCatching {
                 ghostPickerLauncher.launch(
@@ -3742,6 +3823,11 @@ fun CameraActiveScreen(
                 )
                 applyAiRecommendation(updated)
             },
+            onApplyEvNudge = { delta ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val curEv = viewModel.exposure.value
+                runCatching { viewModel.setExposure((curEv + delta).coerceIn(-2.0f, 2.0f)) }
+            },
             onSelectAngle = { idx ->
                 val cur = aiFramingState.result ?: return@AiViewfinderOverlay
                 val safeIdx = idx.coerceIn(0, cur.angles.lastIndex)
@@ -4155,10 +4241,15 @@ fun CameraActiveScreen(
                         val wasAiAtShutter = aiFramingState.stage == AiFlowStage.LOCKED ||
                             aiFramingState.stage == AiFlowStage.ALIGN_CAMERA ||
                             aiFramingState.showBoxOverlay
-                        val runBestShotBurst = wasAiAtShutter &&
+                        val runNightHdrFusion = nightHdrFusionEnabled &&
+                            liveAmbientLuma < 0.24f &&
+                            !rawModeEnabled &&
+                            !viewModel.doubleExposureActive.value
+                        val runBestShotBurst = !runNightHdrFusion &&
+                            wasAiAtShutter &&
                             aiBestShotEnabled &&
                             !rawModeEnabled &&
-                            !doubleExposureActive &&
+                            !viewModel.doubleExposureActive.value &&
                             hardwareProfile.totalRamGb >= 6
                         val finalizeCapturedFile: (java.io.File) -> Unit = { rawFile ->
                                 val wasAiActive = aiFramingState.stage == AiFlowStage.LOCKED ||
@@ -4220,7 +4311,61 @@ fun CameraActiveScreen(
                             Log.e("CameraActiveScreen", "Capture failed", exc)
                             viewModel.endCapture()
                         }
-                        if (runBestShotBurst) {
+                        if (runNightHdrFusion) {
+                            // On-Device Night / HDR 3-Frame Fusion (Mertens weighting, low-RAM row-streaming)
+                            triggerImageCapture(
+                                context = context,
+                                imageCapture = captureDevice,
+                                executor = mainExecutor,
+                                targetRotation = capturedRot,
+                                onCaptured = { f1 ->
+                                    aiScope.launch {
+                                        kotlinx.coroutines.delay(70L)
+                                        triggerImageCapture(
+                                            context = context,
+                                            imageCapture = captureDevice,
+                                            executor = mainExecutor,
+                                            targetRotation = capturedRot,
+                                            onCaptured = { f2 ->
+                                                aiScope.launch {
+                                                    kotlinx.coroutines.delay(70L)
+                                                    triggerImageCapture(
+                                                        context = context,
+                                                        imageCapture = captureDevice,
+                                                        executor = mainExecutor,
+                                                        targetRotation = capturedRot,
+                                                        onCaptured = { f3 ->
+                                                            aiScope.launch {
+                                                                val fused = withContext(Dispatchers.Default) {
+                                                                    eu.indukto.zoombox.color.AiNightHdrFusion.fuseFramesAndClean(
+                                                                        listOf(f1, f2, f3),
+                                                                        hardwareProfile.totalRamGb
+                                                                    )
+                                                                }
+                                                                finalizeCapturedFile(fused)
+                                                            }
+                                                        },
+                                                        onCaptureError = { _ ->
+                                                            aiScope.launch {
+                                                                val fused2 = withContext(Dispatchers.Default) {
+                                                                    eu.indukto.zoombox.color.AiNightHdrFusion.fuseFramesAndClean(
+                                                                        listOf(f1, f2),
+                                                                        hardwareProfile.totalRamGb
+                                                                    )
+                                                                }
+                                                                finalizeCapturedFile(fused2)
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                            },
+                                            onCaptureError = { _ -> finalizeCapturedFile(f1) }
+                                        )
+                                    }
+                                },
+                                onCaptureError = onCapErr
+                            )
+                        } else if (runBestShotBurst) {
                             triggerImageCapture(
                                 context = context,
                                 imageCapture = captureDevice,
@@ -4407,8 +4552,22 @@ fun CameraActiveScreen(
                     kotlinx.coroutines.delay(40L)
                     waitedMs += 40L
                 }
-                // 2. Allow camera AF/AE & LOCKED card reveal to settle sharply after zoom completes
-                kotlinx.coroutines.delay(550L)
+                // 2. Allow camera AF/AE & LOCKED card reveal to settle, then verify Peak Moment (no passerby crossing)
+                kotlinx.coroutines.delay(450L)
+                val isIdMom = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+                var momentWaitMs = 0L
+                while (momentWaitMs < 2400L) {
+                    val mSnap = snapshotProviderRef.value?.invoke()
+                    if (mSnap != null) {
+                        val mStat = withContext(Dispatchers.Default) {
+                            momentAnticipator.evaluateFrame(mSnap, latestLevelForMotion.isHandSteady, isIdMom)
+                        }
+                        aiFramingState = aiFramingState.copy(momentStatus = mStat)
+                        if (mStat.isPeakMoment) break
+                    }
+                    kotlinx.coroutines.delay(140L)
+                    momentWaitMs += 140L
+                }
                 // 3. Smooth 1.0s circular countdown arc around shutter button
                 val steps = 20
                 for (step in 1..steps) {
@@ -4985,6 +5144,43 @@ fun CameraActiveScreen(
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     showFeatureHubSheet = false
                                     onOpenSettings()
+                                }
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FeatureHubTile(
+                                label = "3D LUT DNA",
+                                icon = Icons.Rounded.AutoAwesome,
+                                active = false,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    showFeatureHubSheet = false
+                                    colorDnaPickerLauncher.launch("image/*")
+                                }
+                            )
+                            FeatureHubTile(
+                                label = "Clutter Radar",
+                                icon = Icons.Rounded.AutoAwesome,
+                                active = aiFramingState.clutterRadarEnabled,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val next = !aiFramingState.clutterRadarEnabled
+                                    aiFramingState = aiFramingState.copy(
+                                        clutterRadarEnabled = next,
+                                        clutterAlert = if (next) aiFramingState.clutterAlert else eu.indukto.zoombox.ai.AiClutterAlert()
+                                    )
+                                }
+                            )
+                            FeatureHubTile(
+                                label = "Night Fusion",
+                                icon = Icons.Rounded.AutoAwesome,
+                                active = nightHdrFusionEnabled,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.toggleNightHdrFusion()
                                 }
                             )
                         }

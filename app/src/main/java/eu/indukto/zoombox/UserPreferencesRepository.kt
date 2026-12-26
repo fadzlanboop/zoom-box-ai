@@ -1,4 +1,4 @@
-﻿@file:Suppress("unused", "UnusedImports")
+@file:Suppress("unused", "UnusedImports")
 
 package eu.indukto.zoombox
 
@@ -138,6 +138,7 @@ class UserPreferencesRepository(
         private val AUTO_FILTER_MODE = stringPreferencesKey("auto_filter_mode")
         private val AUTO_SWITCH_TELEPHOTO = booleanPreferencesKey("auto_switch_telephoto")
         private val AI_BEST_SHOT_ENABLED = booleanPreferencesKey("ai_best_shot_enabled")
+        val NIGHT_HDR_FUSION_ENABLED = booleanPreferencesKey("night_hdr_fusion_enabled")
     }
 
     data class Settings(
@@ -167,7 +168,8 @@ class UserPreferencesRepository(
         val polaroidFrameStyle: PolaroidFrameStyle = PolaroidFrameStyle.CLASSIC_CREAM,
         val autoFilterMode: AutoFilterMode = AutoFilterMode.AI_ONLY,
         val autoSwitchTelephoto: Boolean = true,
-        val aiBestShotEnabled: Boolean = true
+        val aiBestShotEnabled: Boolean = true,
+        val nightHdrFusionEnabled: Boolean = true
     )
 
     val settingsFlow: Flow<Settings> = dataStore.data.map { prefs ->
@@ -208,7 +210,8 @@ class UserPreferencesRepository(
             polaroidFrameStyle = PolaroidFrameStyle.fromKey(prefs[POLAROID_FRAME_STYLE]),
             autoFilterMode = AutoFilterMode.fromKey(prefs[AUTO_FILTER_MODE]),
             autoSwitchTelephoto = prefs[AUTO_SWITCH_TELEPHOTO] ?: true,
-            aiBestShotEnabled = prefs[AI_BEST_SHOT_ENABLED] ?: true
+            aiBestShotEnabled = prefs[AI_BEST_SHOT_ENABLED] ?: true,
+            nightHdrFusionEnabled = prefs[NIGHT_HDR_FUSION_ENABLED] ?: true
         )
     }
 
@@ -341,6 +344,10 @@ class UserPreferencesRepository(
 
     suspend fun saveAiBestShotEnabled(enabled: Boolean) {
         dataStore.edit { it[AI_BEST_SHOT_ENABLED] = enabled }
+    }
+
+    suspend fun saveNightHdrFusionEnabled(enabled: Boolean) {
+        dataStore.edit { it[NIGHT_HDR_FUSION_ENABLED] = enabled }
     }
 }
 

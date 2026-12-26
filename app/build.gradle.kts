@@ -1,4 +1,4 @@
-﻿plugins {
+plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.roborazzi)
@@ -13,8 +13,8 @@ android {
     minSdk = 29
     targetSdk = 36
     val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
-    versionCode = 40201 + ciRunNumber
-    versionName = if (ciRunNumber > 0) "4.2.1-b$ciRunNumber" else "4.2.1"
+    versionCode = 40300 + ciRunNumber
+    versionName = if (ciRunNumber > 0) "4.3.0-b$ciRunNumber" else "4.3.0"
     ndk {
       // Drop x86/x86_64 PC-emulator binaries while keeping both 64-bit & 32-bit real Android phones
       abiFilters += listOf("arm64-v8a", "armeabi-v7a")

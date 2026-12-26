@@ -1,4 +1,4 @@
-﻿@file:Suppress(
+@file:Suppress(
     "unused",
     "UnusedImport",
     "UnusedImports",
@@ -403,6 +403,9 @@ class CameraViewModel @JvmOverloads constructor(
     private val _aiBestShotEnabled = MutableStateFlow(true)
     val aiBestShotEnabled: StateFlow<Boolean> = _aiBestShotEnabled.asStateFlow()
 
+    private val _nightHdrFusionEnabled = MutableStateFlow(true)
+    val nightHdrFusionEnabled: StateFlow<Boolean> = _nightHdrFusionEnabled.asStateFlow()
+
     // Chrome style for the camera controls (glass blur + rim vs flat tonal
     // Material 3 surfaces). Defaults to the shipped glass; the Settings page
     // switches it and the change applies on the next recomposition.
@@ -523,6 +526,7 @@ class CameraViewModel @JvmOverloads constructor(
                     _autoFilterMode.value = saved.autoFilterMode
                     _autoSwitchTelephoto.value = saved.autoSwitchTelephoto
                     _aiBestShotEnabled.value = saved.aiBestShotEnabled
+                    _nightHdrFusionEnabled.value = saved.nightHdrFusionEnabled
                     _uiStyle.value = saved.uiStyle
                     _selfTimerMode.value = saved.selfTimerMode
                     _doubleExposureActive.value = saved.doubleExposureActive
@@ -1332,6 +1336,42 @@ class CameraViewModel @JvmOverloads constructor(
         viewModelScope.launch { prefsRepo.saveAiBestShotEnabled(_aiBestShotEnabled.value) }
     }
 
+    fun toggleNightHdrFusion() {
+        _nightHdrFusionEnabled.value = !_nightHdrFusionEnabled.value
+        viewModelScope.launch { prefsRepo.saveNightHdrFusionEnabled(_nightHdrFusionEnabled.value) }
+    }
+
+    /**
+     * AI Color-DNA to Live 3D LUT (v4.3.0):
+     * Synthesizes a 17x17x17 Adobe .cube 3D LUT from any gallery/reference bitmap,
+     * saves it into [UserLutStore] + [UserLookStore], refreshes the look catalog,
+     * and immediately activates it live on the OpenGL ES 3.0 viewfinder.
+     */
+    fun createAndActivateColorDnaLook(
+        context: Context,
+        bitmap: android.graphics.Bitmap,
+        displayName: String
+    ): String? {
+        val cleanName = LookDraftValidator.sanitizeName(displayName).ifBlank { "AI DNA Look" }
+        val cubeText = eu.indukto.zoombox.color.AiColorDnaLutGenerator.generateCubeLutFromBitmap(bitmap, cleanName)
+        val lutPath = UserLutStore.importRawCubeText(context, cleanName, cubeText) ?: return null
+        val taken = cameraProfileRegistry.catalog().mapTo(mutableSetOf()) { it.id }
+        taken += userLookStore.ids()
+        val id = userLookStore.uniqueId(cleanName, taken)
+        val profile = CameraProfile(
+            id = id,
+            displayName = cleanName,
+            category = UserLookStore.CATEGORY,
+            look = RetroRenderParams(lutPath = lutPath, lutStrength = 0.90f)
+        )
+        if (!userLookStore.save(profile)) return null
+        cachedLuts.remove(lutPath)
+        cameraProfileRegistry.refresh()
+        _lookCatalog.value = cameraProfileRegistry.catalog()
+        setLook(id)
+        return id
+    }
+
     fun setUiStyle(style: UiStyle) {
         _uiStyle.value = style
         viewModelScope.launch { prefsRepo.saveUiStyle(style) }
@@ -1466,6 +1506,7 @@ class CameraViewModel @JvmOverloads constructor(
         _autoFilterMode.value = AutoFilterMode.AI_ONLY
         _autoSwitchTelephoto.value = true
         _aiBestShotEnabled.value = true
+        _nightHdrFusionEnabled.value = true
         _uiStyle.value = UiStyle.GLASS
         _activeExtension.value = CaptureExtension.NONE
         setDoubleExposureEnabled(false)
@@ -1487,6 +1528,7 @@ class CameraViewModel @JvmOverloads constructor(
             prefsRepo.saveAutoFilterMode(AutoFilterMode.AI_ONLY)
             prefsRepo.saveAutoSwitchTelephoto(true)
             prefsRepo.saveAiBestShotEnabled(true)
+            prefsRepo.saveNightHdrFusionEnabled(true)
             prefsRepo.saveAiHdrEnabled(true)
             prefsRepo.saveMirrorFrontCamera(true)
             prefsRepo.savePreview60FpsEnabled(false)
