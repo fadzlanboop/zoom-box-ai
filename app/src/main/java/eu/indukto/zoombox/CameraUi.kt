@@ -3074,6 +3074,8 @@ fun CameraActiveScreen(
 
         // Freeze-frame cover for manual ZoomBox hardware-zoom capture (hoisted above hazeSource
         // so both the viewfinder Box and the shutter button handler share the same state).
+        var showFeatureHubSheet by remember { mutableStateOf(false) }
+        var showPresetPicker by remember { mutableStateOf(false) }
         var manualZoomFreezeCover by remember { mutableStateOf<ImageBitmap?>(null) }
         LaunchedEffect(manualZoomFreezeCover) {
             if (manualZoomFreezeCover != null) {
@@ -3165,7 +3167,8 @@ fun CameraActiveScreen(
             zoomEnabled = !(showExpSlider || showTempSlider) &&
                 !isFrontCamera && selectedLensRole == LensRole.PRIMARY,
             tapToMeterEnabled = aiFramingState.stage != AiFlowStage.SELECT_SUBJECT &&
-                aiFramingState.stage != AiFlowStage.YOUR_FRAME_DRAW &&
+                aiFramingState.stage != AiFlowStage.PICK_SUBJECT &&
+                aiFramingState.stage != AiFlowStage.DRAW_YOUR_FRAME &&
                 !showExpSlider && !showTempSlider && !showPresetPicker && selectedPhoto == null,
             activeLut = previewLut,
             onImageCapture = { activeImageCapture = it },
@@ -3348,8 +3351,7 @@ fun CameraActiveScreen(
         }
 
         // ── Framed-Style Minimalist Top Bar (3:4 v on left; Flash, Film Look, ••• on right) ──
-        var showFeatureHubSheet by remember { mutableStateOf(false) }
-        var showPresetPicker by remember { mutableStateOf(false) }
+        // showFeatureHubSheet & showPresetPicker hoisted above viewfinder Box
         val activeLookIdTop by viewModel.activeLookId.collectAsState()
         Row(
             modifier = Modifier
