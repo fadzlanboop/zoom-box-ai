@@ -358,7 +358,7 @@ object VisionAdvisorClient {
         } else ""
         return "Pro photographer AI (z=${zStr}x,23mm,$orientTag,$intentTag,$lightTags,$pitchTag).$taste$focusTag$lookaheadTag$mlTag " +
             "Rules: " +
-            "1)CENTER_AND_THIRDS: For any single hero subject (object, sunset/sunburst, glass reflection, wildlife, boat/villa, distant span<0.28), make angle#1 CENTER_DOMINANT (0.50,0.50) & angle#2 RULE_OF_THIRDS (0.33/0.67). Use RULE_OF_THIRDS as #1 ONLY for dual subjects/environmental portraits with leading lines. Never force Golden Ratio. " +
+            "1)PREDICT_USER_INTENT & FULL_FRAME_HERO: Scan the ENTIRE frame (left third, center, right third, upper/lower)—NEVER lazily default to the dead-center! Predict what genuinely caught the photographer's eye: prioritize distinct story-telling subjects (gazebo/pendopo, house, roof, doorway, person, pet, vehicle, bench, flower, landmark, café, reflection) OVER empty center gaps or random foliage. NEVER slice a hero subject in half at the frame edge; lock onto that off-center hero and guide the user to frame it cleanly on RULE_OF_THIRDS (0.33/0.67) or CENTER_DOMINANT (0.50,0.50) with breathing room. When 2-3 distinct photogenic spots exist (e.g. left house + right gazebo), return ALL of them in subjects[] ranked by visual storytelling strength! Never force Golden Ratio. " +
             "2)TANGIBLE_SUBJECT_FIRST (NO EMPTY SKY): NEVER pick plain/blank sky or ordinary clouds as the main subject when real physical objects exist (trees, foliage, street lamps, buildings, plants, architecture, pathways, people). Frame real trees/objects/landmarks as the dominant hero (>=55% of frame, keeping side trees/elements balanced; plain sky <=40% unless dramatic golden sunset/moon). Place horizon/treeline at mid/upper-mid (y=0.35..0.52), never tilting up into mostly empty sky. " +
             "3)PRO_BRAIN: Dual-layer foreground+landmark on thirds (1.8-3.2x); natural/architectural frame-in-frame. Zoom>=1.25x always (never 1.0x). " +
             "4)angleTip: 1 crisp move + what clutter was cropped out. Return 2-3 varied angles. " +
@@ -2309,54 +2309,80 @@ object VisionAdvisorClient {
             val luma = FloatArray(gw * gh)
             val sat = FloatArray(gw * gh)
             val warmGlow = FloatArray(gw * gh)
+            val rArr = FloatArray(gw * gh)
+            val gArr = FloatArray(gw * gh)
+            val bArr = FloatArray(gw * gh)
             val pixels = IntArray(gw * gh)
             scaled.getPixels(pixels, 0, gw, 0, 0, gw, gh)
+            var sumRAll = 0f
+            var sumGAll = 0f
+            var sumBAll = 0f
             for (idx in pixels.indices) {
                 val p = pixels[idx]
                 val r = Color.red(p) / 255f
                 val g = Color.green(p) / 255f
                 val b = Color.blue(p) / 255f
+                rArr[idx] = r; gArr[idx] = g; bArr[idx] = b
+                sumRAll += r; sumGAll += g; sumBAll += b
                 val lu = 0.299f * r + 0.587f * g + 0.114f * b
                 luma[idx] = lu
                 val mx = max(r, max(g, b))
                 val mn = min(r, min(g, b))
                 val s = if (mx > 0.02f) (mx - mn) / mx else 0f
                 sat[idx] = s
-                // Warm Golden Sunset / Sunburst / Window Reflection Glow Hunter
                 if (r > g && (r - b) > 0.18f && lu in 0.42f..0.99f && s > 0.28f) {
                     warmGlow[idx] = ((r - b) * s).coerceIn(0f, 1f)
                 }
             }
+            val nPx = pixels.size.coerceAtLeast(1).toFloat()
+            val avgR = sumRAll / nPx
+            val avgG = sumGAll / nPx
+            val avgB = sumBAll / nPx
+
             val edge = FloatArray(gw * gh)
+            val structVh = FloatArray(gw * gh)
+            val colorNovelty = FloatArray(gw * gh)
             for (y in 1 until gh - 1) {
                 for (x in 1 until gw - 1) {
-                    val gx = abs(luma[y * gw + x + 1] - luma[y * gw + x - 1])
+                    val idx = y * gw + x
+                    val gx = abs(luma[idx + 1] - luma[idx - 1])
                     val gy = abs(luma[(y + 1) * gw + x] - luma[(y - 1) * gw + x])
-                    edge[y * gw + x] = (gx + gy).coerceAtMost(1f)
+                    edge[idx] = (gx + gy).coerceAtMost(1f)
+                    // Strong directional architectural/object structure (pillars, roofs, gazebos, doorways, benches)
+                    structVh[idx] = (max(gx, gy) * 1.4f - min(gx, gy) * 0.4f).coerceIn(0f, 1f)
+                    val lu = luma[idx]
+                    if (lu in 0.14f..0.88f) {
+                        val colorDist = abs(rArr[idx] - avgR) + abs(gArr[idx] - avgG) + abs(bArr[idx] - avgB)
+                        val warmStruct = ((rArr[idx] - gArr[idx]) * 1.5f).coerceAtLeast(0f)
+                        colorNovelty[idx] = (colorDist * 0.65f + warmStruct).coerceIn(0f, 1f)
+                    }
                 }
             }
 
-            // 19 multi-scale candidate sub-crops: tight telephoto (0.30), thirds pockets (0.36-0.48), architectural wide (0.56)
+            // Full-frame 22-pocket Rule-of-Thirds + Off-Center Hero grid (left 0.26..0.38, center 0.50, right 0.62..0.74)
             val candidates = listOf(
-                Triple(0.50f, 0.44f, 0.48f),
+                Triple(0.28f, 0.46f, 0.36f),
+                Triple(0.34f, 0.48f, 0.40f),
+                Triple(0.32f, 0.56f, 0.38f),
+                Triple(0.34f, 0.40f, 0.34f),
+                Triple(0.50f, 0.44f, 0.44f),
+                Triple(0.50f, 0.46f, 0.36f),
+                Triple(0.50f, 0.54f, 0.40f),
+                Triple(0.50f, 0.42f, 0.30f),
+                Triple(0.66f, 0.48f, 0.40f),
+                Triple(0.68f, 0.46f, 0.34f),
+                Triple(0.72f, 0.48f, 0.36f),
+                Triple(0.68f, 0.56f, 0.38f),
+                Triple(0.66f, 0.40f, 0.34f),
                 Triple(0.36f, 0.44f, 0.46f),
                 Triple(0.64f, 0.44f, 0.46f),
-                Triple(0.50f, 0.38f, 0.44f),
-                Triple(0.34f, 0.38f, 0.42f),
-                Triple(0.66f, 0.38f, 0.42f),
-                Triple(0.50f, 0.54f, 0.46f),
-                Triple(0.36f, 0.54f, 0.44f),
-                Triple(0.64f, 0.54f, 0.44f),
-                Triple(0.50f, 0.45f, 0.38f),
-                Triple(0.38f, 0.45f, 0.36f),
-                Triple(0.62f, 0.45f, 0.36f),
-                Triple(0.50f, 0.42f, 0.30f),
+                Triple(0.38f, 0.46f, 0.34f),
+                Triple(0.62f, 0.46f, 0.34f),
                 Triple(0.35f, 0.44f, 0.30f),
                 Triple(0.65f, 0.44f, 0.30f),
-                Triple(0.50f, 0.52f, 0.32f),
-                Triple(0.50f, 0.50f, 0.54f),
-                Triple(0.42f, 0.46f, 0.56f),
-                Triple(0.58f, 0.46f, 0.56f)
+                Triple(0.50f, 0.50f, 0.50f),
+                Triple(0.42f, 0.46f, 0.52f),
+                Triple(0.58f, 0.46f, 0.52f)
             )
 
             var bestScore = -1e9f
@@ -2373,6 +2399,8 @@ object VisionAdvisorClient {
                 val y1 = (b * gh).toInt().coerceIn(y0 + 1, gh - 1)
 
                 var sumEdge = 0f
+                var sumStruct = 0f
+                var sumNovelty = 0f
                 var sumSat = 0f
                 var sumLuma = 0f
                 var sumWarmGlow = 0f
@@ -2401,6 +2429,8 @@ object VisionAdvisorClient {
                         val ed = edge[idx]
                         val sa = sat[idx]
                         sumEdge += ed
+                        sumStruct += structVh[idx]
+                        sumNovelty += colorNovelty[idx]
                         sumSat += sa
                         sumLuma += lu
                         sumWarmGlow += warmGlow[idx]
@@ -2431,6 +2461,8 @@ object VisionAdvisorClient {
                 }
                 if (cnt == 0) continue
                 val meanEdge = sumEdge / cnt
+                val meanStruct = sumStruct / cnt
+                val meanNovelty = sumNovelty / cnt
                 val meanSat = sumSat / cnt
                 val meanLuma = sumLuma / cnt
                 val meanWarmGlow = sumWarmGlow / cnt
@@ -2439,21 +2471,16 @@ object VisionAdvisorClient {
                 val badRatio = clippedBad.toFloat() / cnt
                 val darkBorderRatio = if (borderCnt > 0) borderDark.toFloat() / borderCnt else 0f
 
-                // Reward rich detail + warm golden sunset/reflection glow + Rule-of-Thirds energy + balanced mid-exposure
-                val exposureQuality = 1f - abs(meanLuma - 0.48f).coerceAtMost(0.48f) * 1.6f
-                val centerHeroBonus = if (abs(cx - 0.50f) < 0.04f) 0.10f else 0f
-                // Penalize hugging muddy bottom foreground, dark top roof overhang, or noisy cluttered crop borders
-                val bottomDirtPenalty = if (b > 0.84f) 0.14f else 0f
-                val topRoofPenalty = if (t < 0.12f && darkBorderRatio > 0.35f) 0.16f else 0f
-                val leftMean = leftFlankEnergy / leftFlankCnt.coerceAtLeast(1)
-                val rightMean = rightFlankEnergy / rightFlankCnt.coerceAtLeast(1)
+                // Zero artificial center bias! Reward distinct architectural/object structure + color novelty
+                // (gazebos, houses, benches, doorways, landmarks) anywhere in left/center/right thirds!
+                val exposureQuality = 1f - abs(meanLuma - 0.46f).coerceAtMost(0.48f) * 1.5f
+                val bottomDirtPenalty = if (b > 0.84f) 0.16f else 0f
+                val topRoofPenalty = if (t < 0.14f && darkBorderRatio > 0.35f) 0.18f else 0f
                 val centerGlowMean = centerWarmGlow / centerWarmCnt.coerceAtLeast(1)
-                // Reward frames where BOTH left and right sides carry rich scenery framing the center hero/sunset
-                val balancedFlanksBonus = min(leftMean, rightMean) * 1.15f
-                val score = (meanEdge * 2.35f) + (meanWarmGlow * 1.95f) + (centerGlowMean * 1.40f) +
-                    balancedFlanksBonus + (thirdsPowerMean * 1.05f) +
-                    (meanSat * 1.25f) + (exposureQuality * 0.85f) + centerHeroBonus -
-                    (badRatio * 2.45f) - (borderEdgeMean * 0.55f) - bottomDirtPenalty - topRoofPenalty
+                val score = (meanEdge * 1.95f) + (meanStruct * 2.25f) + (meanNovelty * 2.55f) +
+                    (meanWarmGlow * 1.65f) + (centerGlowMean * 1.15f) +
+                    (thirdsPowerMean * 1.05f) + (meanSat * 1.15f) + (exposureQuality * 0.80f) -
+                    (badRatio * 2.50f) - (borderEdgeMean * 0.45f) - bottomDirtPenalty - topRoofPenalty
 
                 if (score > bestScore) {
                     bestScore = score
