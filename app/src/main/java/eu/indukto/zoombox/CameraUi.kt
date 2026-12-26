@@ -2857,10 +2857,8 @@ fun CameraActiveScreen(
                             if (createdId != null) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 aiFramingState = aiFramingState.copy(
-                                    successToast = if (isIdDna) "🎨 3D LUT Color-DNA aktif!
-Filter tersimpan di daftar Look"
-                                                   else "🎨 Color-DNA 3D LUT active!
-Saved to your Look catalog"
+                                    successToast = if (isIdDna) "🎨 3D LUT Color-DNA aktif!\nFilter tersimpan di daftar Look"
+                                                   else "🎨 Color-DNA 3D LUT active!\nSaved to your Look catalog"
                                 )
                             }
                         }
