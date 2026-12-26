@@ -2826,6 +2826,8 @@ fun CameraActiveScreen(
             onResult = loadGhostUri
         )
         val momentAnticipator = remember { eu.indukto.zoombox.ai.AiMomentAnticipator() }
+        var aiResultShownAtMs by remember { mutableStateOf(0L) }
+        var aiLockedInSession by remember { mutableStateOf(false) }
         val colorDnaPickerLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.GetContent()
         ) { uri ->
@@ -2944,7 +2946,9 @@ fun CameraActiveScreen(
             } else null
             val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
             val mm = (23f * cur.suggestedZoom + 0.5f).toInt().coerceAtLeast(23)
+            aiLockedInSession = true
             AiLearningMemory.recordPreference(aiContext, cur.rule, mm, cur.recommendedLookId)
+            AiLearningMemory.recordSubjectChoice(aiContext, acceptedLabel = cur.subject, rejectedLabel = null)
             val evSuffix = if (kotlin.math.abs(cur.suggestedEv) >= 0.2f) {
                 val sign = if (cur.suggestedEv > 0f) "+" else ""
                 " • ${sign}${String.format(java.util.Locale.US, "%.1f", cur.suggestedEv)} EV"
@@ -3141,6 +3145,8 @@ fun CameraActiveScreen(
                                     activeLensRole = selectedLensRole,
                                     isIndonesian = isId
                                 )
+                                aiResultShownAtMs = System.currentTimeMillis()
+                                aiLockedInSession = false
                                 aiFramingState = aiFramingState.copy(
                                     stage = AiFlowStage.ALIGN_CAMERA,
                                     result = lensEnhancedFraming,
@@ -3257,11 +3263,25 @@ fun CameraActiveScreen(
                 activeRes.sceneCategory == SceneCategory.LANDSCAPE
             if (isOpenScenic) return@LaunchedEffect
 
+            var prevTrackYaw = latestLevelForMotion.yawDegrees
+            var prevTrackPitch = latestLevelForMotion.pitchDegrees
             while (true) {
                 kotlinx.coroutines.delay(90)
                 val liveSnap = snapshotProviderRef.value?.invoke() ?: continue
+                val curTrackLvl = latestLevelForMotion
+                var dYaw = curTrackLvl.yawDegrees - prevTrackYaw
+                while (dYaw > 180f) dYaw -= 360f
+                while (dYaw < -180f) dYaw += 360f
+                val dPitch = curTrackLvl.pitchDegrees - prevTrackPitch
+                prevTrackYaw = curTrackLvl.yawDegrees
+                prevTrackPitch = curTrackLvl.pitchDegrees
+                val activeZoomForGyro = currentHwZoomRef.floatValue.coerceAtLeast(1f)
+                val approxHfov = (62f / activeZoomForGyro).coerceIn(8f, 105f)
+                val approxVfov = (approxHfov * 4f / 3f).coerceIn(10f, 120f)
+                val gyroDx = (-dYaw / approxHfov).coerceIn(-0.30f, 0.30f)
+                val gyroDy = (dPitch / approxVfov).coerceIn(-0.30f, 0.30f)
                 val tracked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    runCatching { subjectTracker.track(liveSnap) }.getOrNull()
+                    runCatching { subjectTracker.track(liveSnap, gyroDx, gyroDy) }.getOrNull()
                 }
                 if (tracked != null && tracked.confidence >= 0.84f) {
                     aiFramingState = aiFramingState.copy(
@@ -3357,7 +3377,11 @@ fun CameraActiveScreen(
                         liveAmbientLuma = luma
                         if (aiFramingState.liveScoutEnabled && aiFramingState.stage == AiFlowStage.IDLE) {
                             val isIdScout = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
-                            val spotted = withContext(Dispatchers.Default) {
+                            val sharpness = withContext(Dispatchers.Default) {
+                                VisionAdvisorClient.measureSharpnessScore(snap)
+                            }
+                            // v4.4.0 Sharpness Gate: skip heavily motion-blurred frames so Live Scout never jitters
+                            val spotted = if (sharpness < 0.0012f && !cameraAimChanged) null else withContext(Dispatchers.Default) {
                                 VisionAdvisorClient.scoutLiveFrameOffline(
                                     bitmap = snap,
                                     context = aiContext,
@@ -3822,6 +3846,11 @@ fun CameraActiveScreen(
                 .size(width = vfWidth, height = vfHeight),
             onSelectSubject = { subIdx ->
                 val cur = aiFramingState.result ?: return@AiViewfinderOverlay
+                val prevSubName = cur.subjects.getOrNull(cur.selectedSubjectIndex)?.name
+                val nextSubName = cur.subjects.getOrNull(subIdx)?.name
+                if (!nextSubName.isNullOrBlank() && nextSubName != prevSubName) {
+                    AiLearningMemory.recordSubjectChoice(aiContext, acceptedLabel = nextSubName, rejectedLabel = prevSubName)
+                }
                 val safeSub = subIdx.coerceIn(0, cur.subjects.lastIndex)
                 val updated = cur.copy(
                     selectedSubjectIndex = safeSub,
@@ -3878,6 +3907,21 @@ fun CameraActiveScreen(
                 }
             },
             onDismissBox = {
+                val dismissedRes = aiFramingState.result
+                if (dismissedRes != null && (aiFramingState.stage == AiFlowStage.ALIGN_CAMERA || aiFramingState.stage == AiFlowStage.LOCKED)) {
+                    val elapsedMs = if (aiResultShownAtMs > 0L) (System.currentTimeMillis() - aiResultShownAtMs).coerceAtLeast(0L) else 0L
+                    AiLearningMemory.recordDismissFeedback(
+                        context = aiContext,
+                        subjectLabel = dismissedRes.subject,
+                        box = dismissedRes.box,
+                        yawDeg = latestLevelForMotion.yawDegrees,
+                        pitchDeg = latestLevelForMotion.pitchDegrees,
+                        shownDurationMs = elapsedMs,
+                        didLockOrCapture = aiLockedInSession
+                    )
+                }
+                aiResultShownAtMs = 0L
+                aiLockedInSession = false
                 subjectTracker.reset()
                 if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
                     runCatching { viewModel.setZoom(1.0f) }

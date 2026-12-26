@@ -49,9 +49,9 @@ import kotlin.math.min
 object VisionAdvisorClient {
 
     private const val XRINA_BASE = "https://apiii-xrina.my.id"
-    private const val TIMEOUT_MS = 3_600
+    private const val TIMEOUT_MS = 4_200
     private const val UPLOAD_TIMEOUT_MS = 2_400
-    private const val GLOBAL_AI_DEADLINE_MS = 4_500L
+    private const val GLOBAL_AI_DEADLINE_MS = 5_000L
     private const val QUOTA_COOLDOWN_MS = 90_000L
     private const val TRANSIENT_ERROR_COOLDOWN_MS = 20_000L
 
@@ -225,7 +225,9 @@ object VisionAdvisorClient {
         context: Context?,
         isIndonesian: Boolean,
         focusX: Float? = null,
-        focusY: Float? = null
+        focusY: Float? = null,
+        currentYaw: Float = Float.NaN,
+        currentPitch: Float = Float.NaN
     ): List<LocalMlDetection> {
         if (bitmap.isRecycled || bitmap.width < 32 || bitmap.height < 32) return emptyList()
         val combined = mutableListOf<LocalMlDetection>()
@@ -274,7 +276,21 @@ object VisionAdvisorClient {
             }
         }
 
-        // 3. On-Device Visual Salience Hero Hunter (v4.3.3):
+        // 3. Universal Indoor/Outdoor Standalone Object Hunter (v4.4.0):
+        // 64x84 Integral-Image Isotropic Corner + Diagonal Objectness detector that spots real
+        // 3D physical objects COCO-80 lacks (drying racks/jemuran, lamps, fans, bikes, benches,
+        // plants, signs, sculptures) while rejecting 1D door seams, blank walls, and floor tiles.
+        if (combined.count { !isBoringBackgroundSurface(it.label, it.box) } < 2) {
+            val standaloneHero = findStandaloneObjectHeroDetection(bitmap, isIndonesian)
+            if (standaloneHero != null) {
+                val overlapsStandalone = combined.any {
+                    !isBoringBackgroundSurface(it.label, it.box) && computeBoxIoU(it.box, standaloneHero.box) >= 0.35f
+                }
+                if (!overlapsStandalone) combined.add(standaloneHero)
+            }
+        }
+
+        // 3B. On-Device Visual Salience Hero Hunter (v4.3.3):
         // Spots vivid/high-contrast isolated objects COCO-80 lacks (desk fans, figurines, lamps, decor)
         // while ignoring flat foreground surfaces (beds, tables, floors, plain walls).
         val nonSurfaceCount = combined.count { !isBoringBackgroundSurface(it.label, it.box) }
@@ -317,6 +333,7 @@ object VisionAdvisorClient {
             } else 0f
             val cxDist = abs(det.box.centerX - 0.5f) + abs(det.box.centerY - 0.5f)
             val area = det.box.width * det.box.height
+            val learnedBias = AiLearningMemory.getOfflineSubjectMultiplier(context, det.label, det.box, currentYaw, currentPitch)
             // Reward crisp hero proportions (6%..28% of frame); penalize giant flat foreground surfaces (>40%)
             val heroAreaScore = when {
                 area in 0.05f..0.28f -> 0.38f
@@ -350,6 +367,219 @@ object VisionAdvisorClient {
      * Finds vivid, high-contrast isolated objects in the upper/mid frame (e.g., red character fan,
      * figurine, lamp, flower, mug, wall art) that COCO-80 lacks while suppressing the bottom bed/floor strip.
      */
+    /**
+     * Fast 48x48 Laplacian sharpness score (<1ms) used by Live Scout to skip motion-blurred
+     * frames while the user is moving the phone quickly.
+     */
+    internal fun measureSharpnessScore(bitmap: Bitmap): Float {
+        if (bitmap.isRecycled || bitmap.width < 32 || bitmap.height < 32) return 0f
+        val gw = 48
+        val gh = 48
+        val small = runCatching { Bitmap.createScaledBitmap(bitmap, gw, gh, true) }.getOrNull() ?: return 0f
+        return try {
+            val px = IntArray(gw * gh)
+            small.getPixels(px, 0, gw, 0, 0, gw, gh)
+            val luma = FloatArray(gw * gh)
+            for (i in px.indices) {
+                val c = px[i]
+                luma[i] = (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f
+            }
+            var sumSq = 0f
+            var count = 0
+            for (y in 2 until gh - 2) {
+                val row = y * gw
+                for (x in 2 until gw - 2) {
+                    val idx = row + x
+                    val lap = 4f * luma[idx] - luma[idx - 1] - luma[idx + 1] - luma[idx - gw] - luma[idx + gw]
+                    sumSq += lap * lap
+                    count++
+                }
+            }
+            if (count > 0) sumSq / count else 0f
+        } finally {
+            if (small !== bitmap) runCatching { small.recycle() }
+        }
+    }
+
+    /**
+     * Universal Indoor & Outdoor Standalone Physical Object Detector (v4.4.0).
+     * Uses 64x84 Integral Images of 2D Isotropic Cornerness (sqrt(gx*gy)) and Diagonal Gradients
+     * to spot real 3D physical objects (clothes drying rack/jemuran, lamp, fan, poster, plant,
+     * bicycle, bench, street sign) while penalizing 1D vertical door cracks, blank walls, and
+     * bottom foreground floors/beds. Runs in <4ms on CPU.
+     */
+    private fun findStandaloneObjectHeroDetection(bitmap: Bitmap, isIndonesian: Boolean): LocalMlDetection? {
+        if (bitmap.isRecycled || bitmap.width < 48 || bitmap.height < 48) return null
+        val gw = 64
+        val gh = 84
+        val small = runCatching { Bitmap.createScaledBitmap(bitmap, gw, gh, true) }.getOrNull() ?: return null
+        return try {
+            val px = IntArray(gw * gh)
+            small.getPixels(px, 0, gw, 0, 0, gw, gh)
+            val luma = FloatArray(gw * gh)
+            val sat = FloatArray(gw * gh)
+            for (i in px.indices) {
+                val c = px[i]
+                val r = Color.red(c) / 255f
+                val g = Color.green(c) / 255f
+                val b = Color.blue(c) / 255f
+                luma[i] = 0.299f * r + 0.587f * g + 0.114f * b
+                val mx = max(r, max(g, b))
+                val mn = min(r, min(g, b))
+                sat[i] = mx - mn
+            }
+
+            val gx = FloatArray(gw * gh)
+            val gy = FloatArray(gw * gh)
+            val diag = FloatArray(gw * gh)
+            val corner = FloatArray(gw * gh)
+            for (y in 1 until gh - 1) {
+                val row = y * gw
+                for (x in 1 until gw - 1) {
+                    val idx = row + x
+                    val dx = abs(luma[idx + 1] - luma[idx - 1])
+                    val dy = abs(luma[idx + gw] - luma[idx - gw])
+                    val d1 = abs(luma[idx + gw + 1] - luma[idx - gw - 1])
+                    val d2 = abs(luma[idx + gw - 1] - luma[idx - gw + 1])
+                    gx[idx] = dx
+                    gy[idx] = dy
+                    diag[idx] = max(d1, d2)
+                    corner[idx] = kotlin.math.sqrt(dx * dy)
+                }
+            }
+
+            val stride = gw + 1
+            fun buildIntegral(arr: FloatArray): FloatArray {
+                val ii = FloatArray((gh + 1) * stride)
+                for (y in 0 until gh) {
+                    var rs = 0f
+                    val srcRow = y * gw
+                    val dstRow = (y + 1) * stride
+                    val prevRow = y * stride
+                    for (x in 0 until gw) {
+                        rs += arr[srcRow + x]
+                        ii[dstRow + x + 1] = ii[prevRow + x + 1] + rs
+                    }
+                }
+                return ii
+            }
+
+            fun rectSum(ii: FloatArray, x0: Int, y0: Int, x1: Int, y1: Int): Float {
+                val cx0 = x0.coerceIn(0, gw)
+                val cy0 = y0.coerceIn(0, gh)
+                val cx1 = x1.coerceIn(0, gw)
+                val cy1 = y1.coerceIn(0, gh)
+                if (cx1 <= cx0 || cy1 <= cy0) return 0f
+                return ii[cy1 * stride + cx1] - ii[cy0 * stride + cx1] - ii[cy1 * stride + cx0] + ii[cy0 * stride + cx0]
+            }
+
+            fun rectMean(ii: FloatArray, x0: Int, y0: Int, x1: Int, y1: Int): Float {
+                val cx0 = x0.coerceIn(0, gw)
+                val cy0 = y0.coerceIn(0, gh)
+                val cx1 = x1.coerceIn(0, gw)
+                val cy1 = y1.coerceIn(0, gh)
+                val area = (cx1 - cx0) * (cy1 - cy0)
+                return if (area > 0) rectSum(ii, cx0, cy0, cx1, cy1) / area else 0f
+            }
+
+            val iiL = buildIntegral(luma)
+            val iiS = buildIntegral(sat)
+            val iiC = buildIntegral(corner)
+            val iiD = buildIntegral(diag)
+            val iiGx = buildIntegral(gx)
+            val iiGy = buildIntegral(gy)
+
+            val winSizes = arrayOf(
+                intArrayOf(12, 18), intArrayOf(14, 22), intArrayOf(16, 16),
+                intArrayOf(18, 24), intArrayOf(20, 16), intArrayOf(14, 14)
+            )
+            var bestScore = 0f
+            var bestBox: AiNormalizedBox? = null
+
+            for (ws in winSizes) {
+                val ww = ws[0]
+                val wh = ws[1]
+                val winArea = ww * wh
+                var y0 = 4
+                while (y0 <= gh - wh - 4) {
+                    var x0 = 3
+                    while (x0 <= gw - ww - 3) {
+                        val x1 = x0 + ww
+                        val y1 = y0 + wh
+                        val cx = (x0 + x1) / (2f * gw)
+                        val cy = (y0 + y1) / (2f * gh)
+
+                        val inC = rectMean(iiC, x0, y0, x1, y1)
+                        val inD = rectMean(iiD, x0, y0, x1, y1)
+                        val inGx = rectMean(iiGx, x0, y0, x1, y1)
+                        val inGy = rectMean(iiGy, x0, y0, x1, y1)
+                        val inL = rectMean(iiL, x0, y0, x1, y1)
+                        val inS = rectMean(iiS, x0, y0, x1, y1)
+
+                        val pad = 6
+                        val rx0 = (x0 - pad).coerceAtLeast(0)
+                        val ry0 = (y0 - pad).coerceAtLeast(0)
+                        val rx1 = (x1 + pad).coerceAtMost(gw)
+                        val ry1 = (y1 + pad).coerceAtMost(gh)
+                        val outArea = (rx1 - rx0) * (ry1 - ry0) - winArea
+                        if (outArea > 0) {
+                            val outC = (rectSum(iiC, rx0, ry0, rx1, ry1) - inC * winArea) / outArea
+                            val outD = (rectSum(iiD, rx0, ry0, rx1, ry1) - inD * winArea) / outArea
+                            val outL = (rectSum(iiL, rx0, ry0, rx1, ry1) - inL * winArea) / outArea
+                            val outS = (rectSum(iiS, rx0, ry0, rx1, ry1) - inS * winArea) / outArea
+
+                            val isotropy = min(inGx, inGy) / (max(inGx, inGy) + 0.008f)
+                            val isoFactor = if (isotropy < 0.45f) (0.35f + isotropy) else (0.85f + 0.35f * isotropy)
+
+                            val cornerPop = (inC - outC * 0.78f).coerceAtLeast(0f)
+                            val diagPop = (inD - outD * 0.78f).coerceAtLeast(0f)
+                            val lumaPop = abs(inL - outL).coerceAtMost(0.24f)
+                            val chromaPop = (inS - outS * 0.85f).coerceAtLeast(0f)
+                            val vividChroma = if (inS > 0.22f) (chromaPop - 0.06f).coerceAtLeast(0f) else chromaPop * 0.25f
+
+                            // Reject continuous vertical door jambs / wall seams extending above & below
+                            val aboveGx = rectMean(iiGx, x0, (y0 - 8).coerceAtLeast(0), x1, y0)
+                            val belowGx = rectMean(iiGx, x0, y1, x1, (y1 + 8).coerceAtMost(gh))
+                            val seamPen = if (aboveGx > inGx * 0.68f && belowGx > inGx * 0.68f) 0.45f else 1.0f
+
+                            var spatial = 1.0f
+                            if (cy > 0.70f) spatial *= (1.0f - (cy - 0.70f) * 3.5f).coerceAtLeast(0.15f)
+                            if (cx < 0.10f || cx > 0.90f || cy < 0.10f) spatial *= 0.65f
+
+                            if (inC >= 0.030f || vividChroma >= 0.10f) {
+                                val score = (cornerPop * 7.5f + diagPop * 3.0f + vividChroma * 2.4f + lumaPop * 0.55f) *
+                                    isoFactor * seamPen * spatial
+                                if (score > bestScore) {
+                                    bestScore = score
+                                    val padW = (ww.toFloat() / gw) * 0.14f
+                                    val padH = (wh.toFloat() / gh) * 0.12f
+                                    bestBox = AiNormalizedBox(
+                                        top = (y0.toFloat() / gh - padH).coerceIn(0.04f, 0.88f),
+                                        left = (x0.toFloat() / gw - padW).coerceIn(0.03f, 0.88f),
+                                        bottom = (y1.toFloat() / gh + padH).coerceIn(0.12f, 0.94f),
+                                        right = (x1.toFloat() / gw + padW).coerceIn(0.12f, 0.96f)
+                                    ).clamped()
+                                }
+                            }
+                        }
+                        x0 += 2
+                    }
+                    y0 += 2
+                }
+            }
+
+            if (bestBox == null || bestScore < 0.48f) return null
+            LocalMlDetection(
+                label = if (isIndonesian) "Objek Utama" else "Hero Object",
+                box = bestBox!!,
+                confidence = (0.64f + (bestScore - 0.48f) * 0.36f).coerceIn(0.64f, 0.92f),
+                isPerson = false
+            )
+        } finally {
+            if (small !== bitmap) runCatching { small.recycle() }
+        }
+    }
+
     private fun findSalientHeroDetection(bitmap: Bitmap, isIndonesian: Boolean): LocalMlDetection? {
         return runCatching {
             val gW = 48
@@ -1246,12 +1476,17 @@ object VisionAdvisorClient {
                 runCatching { uploadBitmap.recycle() }
             }
             var mlDetections: List<LocalMlDetection> = emptyList()
+            val perspectiveHint = runCatching { AiGeometryCoach.analyze(uprightBitmap, anchorPitch) }.getOrNull()
+            val avoidRejectCue = AiLearningMemory.buildAvoidRejectedPromptCue(anchorYaw, anchorPitch)
+            val perspectiveCue = listOf(perspectiveHint?.promptCue.orEmpty(), avoidRejectCue)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
             val onlineStartMs = System.currentTimeMillis()
 
             val onlineResult = withTimeoutOrNull(GLOBAL_AI_DEADLINE_MS) {
                 val (publicUrl, detectedLocal) = coroutineScope {
                     val uploadJob = async(Dispatchers.IO) { uploadTemporaryImageFast(jpegBytes) }
-                    val mlJob = async(Dispatchers.Default) { detectLocalSubjectsHybrid(uprightBitmap, context, isIndonesian, uprightFocus?.first, uprightFocus?.second) }
+                    val mlJob = async(Dispatchers.Default) { detectLocalSubjectsHybrid(uprightBitmap, context, isIndonesian, uprightFocus?.first, uprightFocus?.second, anchorYaw, anchorPitch) }
                     uploadJob.await() to mlJob.await()
                 }
                 mlDetections = detectedLocal
@@ -1261,7 +1496,7 @@ object VisionAdvisorClient {
                 val now = System.currentTimeMillis()
                 if (now >= primaryQuotaBlockedUntilMs) {
                     val primaryAi = runCatching {
-                        val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian, lighting, enrichedStyleHint, anchorPitch, orientationSnapDeg, intent, uprightFocus?.first, uprightFocus?.second, whiteBoxLocalArr, mlDetections, motionIntent, compareMode), "UTF-8")
+                        val encodedPrompt = URLEncoder.encode(buildFramingPrompt(currentZoom, isIndonesian, lighting, listOf(enrichedStyleHint, perspectiveCue).filter { it.isNotBlank() }.joinToString(" "), anchorPitch, orientationSnapDeg, intent, uprightFocus?.first, uprightFocus?.second, whiteBoxLocalArr, mlDetections, motionIntent, compareMode), "UTF-8")
                         val encodedImage = URLEncoder.encode(publicUrl, "UTF-8")
                         val url = "$XRINA_BASE/ai/chatgpt?text=$encodedPrompt&image=$encodedImage"
                         val body = httpGetString(url)
@@ -3118,12 +3353,14 @@ object VisionAdvisorClient {
                     val gx = abs(luma[idx + 1] - luma[idx - 1])
                     val gy = abs(luma[(y + 1) * gw + x] - luma[(y - 1) * gw + x])
                     edge[idx] = (gx + gy).coerceAtMost(1f)
-                    // Strong directional architectural/object structure (pillars, roofs, gazebos, doorways, benches)
-                    structVh[idx] = (max(gx, gy) * 1.4f - min(gx, gy) * 0.4f).coerceIn(0f, 1f)
+                    // v4.4.0: Reward 2D isotropic object corners (drying racks, fans, plants, bikes, posters)
+                    // instead of 1D straight vertical door cracks or blank wall seams!
+                    val corner2d = kotlin.math.sqrt(gx * gy)
+                    structVh[idx] = (corner2d * 2.1f + min(gx, gy) * 0.85f).coerceIn(0f, 1f)
                     val lu = luma[idx]
                     if (lu in 0.14f..0.88f) {
                         val colorDist = abs(rArr[idx] - avgR) + abs(gArr[idx] - avgG) + abs(bArr[idx] - avgB)
-                        val warmStruct = ((rArr[idx] - gArr[idx]) * 1.5f).coerceAtLeast(0f)
+                        val warmStruct = ((rArr[idx] - gArr[idx]) * 0.45f).coerceAtLeast(0f)
                         colorNovelty[idx] = (colorDist * 0.65f + warmStruct).coerceIn(0f, 1f)
                     }
                 }

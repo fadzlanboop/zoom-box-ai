@@ -2,32 +2,64 @@ package eu.indukto.zoombox.ai
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetector
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
- * Predictive Auto-Shutter readiness status (TerasFrame v4.3.0).
+ * Predictive Auto-Shutter readiness status (TerasFrame v4.5.0: Motion + Face/Blink/Smile).
  */
 data class AiMomentStatus(
     val isPeakMoment: Boolean = false,
     val isPathClear: Boolean = true,
     val motionDelta: Float = 0f,
+    val isBlinking: Boolean = false,
+    val isPeakSmile: Boolean = false,
+    val leadRoomDir: Int = 0, // -1 looking left, +1 looking right, 0 facing camera
     val statusId: String = "",
     val statusEn: String = ""
 )
 
 /**
- * On-device Predictive Moment Anticipator (<6ms per preview tick).
- * Tracks central ROI motion & sudden foreground passerby occlusion so Auto-Shutter
- * fires ONLY when BOTH the photographer's hands are steady AND the subject/foreground
- * path is clean and crisp.
+ * On-device Predictive Moment Anticipator (v4.5.0).
+ * Combines central ROI passerby motion detection with lightweight ML Kit Face Detection
+ * (eye-open blink guard, peak smile detection, and head-yaw lead-room direction) so
+ * Auto-Shutter fires at the decisive crisp moment without catching closed eyes.
  */
 class AiMomentAnticipator {
     private var prevLumaGrid: FloatArray? = null
     private var cleanStreak: Int = 0
+    private var tickCount: Int = 0
+    private var cachedBlink: Boolean = false
+    private var cachedSmile: Boolean = false
+    private var cachedLeadDir: Int = 0
+
+    @Volatile
+    private var faceDetector: FaceDetector? = null
+
+    private fun getOrCreateFaceDetector(): FaceDetector? {
+        faceDetector?.let { return it }
+        return runCatching {
+            val opts = FaceDetectorOptions.Builder()
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+                .setMinFaceSize(0.12f)
+                .build()
+            FaceDetection.getClient(opts).also { faceDetector = it }
+        }.getOrNull()
+    }
 
     fun reset() {
         prevLumaGrid = null
         cleanStreak = 0
+        tickCount = 0
+        cachedBlink = false
+        cachedSmile = false
+        cachedLeadDir = 0
     }
 
     fun evaluateFrame(
@@ -75,22 +107,56 @@ class AiMomentAnticipator {
             }
             val meanDelta = if (cnt > 0) diffSum / cnt else 0f
             val pathClear = meanDelta <= 0.065f
-            if (pathClear && isHandSteady) {
+
+            // Run lightweight ML Kit Face classification every 2nd tick (max 45ms budget)
+            tickCount++
+            if (pathClear && tickCount % 2 == 0) {
+                runCatching {
+                    val det = getOrCreateFaceDetector()
+                    if (det != null) {
+                        val faces = Tasks.await(det.process(InputImage.fromBitmap(bitmap, 0)), 45L, TimeUnit.MILLISECONDS)
+                        val mainFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                        if (mainFace != null) {
+                            val leftOpen = mainFace.leftEyeOpenProbability ?: 1f
+                            val rightOpen = mainFace.rightEyeOpenProbability ?: 1f
+                            val smileProb = mainFace.smilingProbability ?: 0f
+                            val yaw = mainFace.headEulerAngleY
+                            cachedBlink = (leftOpen < 0.35f && rightOpen < 0.35f)
+                            cachedSmile = smileProb >= 0.72f
+                            cachedLeadDir = when {
+                                yaw > 16f -> -1
+                                yaw < -16f -> 1
+                                else -> 0
+                            }
+                        } else {
+                            cachedBlink = false
+                            cachedSmile = false
+                            cachedLeadDir = 0
+                        }
+                    }
+                }
+            }
+
+            if (pathClear && isHandSteady && !cachedBlink) {
                 cleanStreak = (cleanStreak + 1).coerceAtMost(10)
             } else {
                 cleanStreak = 0
             }
 
-            val isPeak = isHandSteady && pathClear && cleanStreak >= 2
+            val isPeak = isHandSteady && pathClear && !cachedBlink && (cleanStreak >= 2 || cachedSmile)
             val statusId = when {
                 !pathClear -> "⏳ Ada gerakan melintas — menunggu bersih..."
+                cachedBlink -> "👀 Subjek berkedip — menahan jepretan..."
                 !isHandSteady -> "✋ Tahan stabil untuk jepret..."
+                isPeak && cachedSmile -> "✨ Senyum pas — menjepret!"
                 isPeak -> "✨ Momen pas — menjepret!"
                 else -> "🎯 Mengunci momen..."
             }
             val statusEn = when {
                 !pathClear -> "⏳ Motion crossing frame — waiting..."
+                cachedBlink -> "👀 Subject blinking — holding shutter..."
                 !isHandSteady -> "✋ Hold steady to capture..."
+                isPeak && cachedSmile -> "✨ Peak smile — capturing!"
                 isPeak -> "✨ Peak moment — capturing!"
                 else -> "🎯 Locking moment..."
             }
@@ -98,6 +164,9 @@ class AiMomentAnticipator {
                 isPeakMoment = isPeak,
                 isPathClear = pathClear,
                 motionDelta = meanDelta,
+                isBlinking = cachedBlink,
+                isPeakSmile = cachedSmile,
+                leadRoomDir = cachedLeadDir,
                 statusId = statusId,
                 statusEn = statusEn
             )

@@ -39,6 +39,7 @@ roborazzi = "1.59.0"
 # org.json from android.jar). Kept as testImplementation only.
 orgJson = "20240303"
 mlkitObjectDetection = "17.0.2"
+mlkitFaceDetection = "16.1.7"
 litert = "1.4.2"
 
 
@@ -73,6 +74,7 @@ robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "
 roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
 json = { group = "org.json", name = "json", version.ref = "orgJson" }
 mlkit-vision-detection = { group = "com.google.mlkit", name = "object-detection", version.ref = "mlkitObjectDetection" }
+mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", version.ref = "mlkitFaceDetection" }
 litert = { group = "com.google.ai.edge.litert", name = "litert", version.ref = "litert" }
 
 

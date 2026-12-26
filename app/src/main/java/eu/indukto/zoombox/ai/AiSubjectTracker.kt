@@ -38,6 +38,7 @@ class AiSubjectTracker(context: Context? = null) {
     private var boxW: Float = 0.22f
     private var boxH: Float = 0.28f
     private var currentScale: Float = 1.0f
+    private var prevFlowLuma: FloatArray? = null
     private var lastX: Float = 0.5f
     private var lastY: Float = 0.5f
 
@@ -160,6 +161,7 @@ class AiSubjectTracker(context: Context? = null) {
         originHist = null
         currentScale = 1.0f
         kalman.reset()
+        prevFlowLuma = null
     }
 
     fun close() {
@@ -178,7 +180,11 @@ class AiSubjectTracker(context: Context? = null) {
         val boxHeight: Float = 0.28f
     )
 
-    fun track(frame: Bitmap): TrackResult? {
+    fun track(
+        frame: Bitmap,
+        gyroDx: Float = 0f,
+        gyroDy: Float = 0f
+    ): TrackResult? {
         val tR = originR ?: return null
         val tG = originG ?: return null
         val tB = originB ?: return null
@@ -186,7 +192,7 @@ class AiSubjectTracker(context: Context? = null) {
         if (frame.isRecycled || frame.width < 16 || frame.height < 16) return null
 
         val nowNs = System.nanoTime()
-        val predicted = kalman.predict(nowNs)
+        val predicted = kalman.predict(nowNs, gyroDx, gyroDy)
         lastX = predicted.centerX
         lastY = predicted.centerY
         boxW = predicted.width
@@ -230,6 +236,18 @@ class AiSubjectTracker(context: Context? = null) {
         }
 
         // ── ENGINE 2: Local Visual Patch Tracker (tight ±12% search, rock-solid for small/still objects) ──
+        // ── ENGINE 2A (v4.5.0): Sparse Optical Flow (16 corner keypoints + 5x5 SAD) ──
+        // Tracks footstep translation & walking closer/farther scale changes on non-COCO objects.
+        val flowRes = trackSparseOpticalFlow(smallPx, lastX, lastY, boxW, boxH, gyroDx, gyroDy)
+        if (flowRes != null) {
+            val (fdx, fdy, fScale) = flowRes
+            val blendedScale = (1f + (fScale - 1f) * 0.65f).coerceIn(0.84f, 1.18f)
+            lastX = (lastX + fdx).coerceIn(0.06f, 0.94f)
+            lastY = (lastY + fdy).coerceIn(0.06f, 0.94f)
+            boxW = (boxW * blendedScale).coerceIn(0.12f, 0.76f)
+            boxH = (boxH * blendedScale).coerceIn(0.12f, 0.78f)
+        }
+
         val visualMatch = trackVisualPatch(smallPx, tR, tG, tB, tH, candR, candG, candB, candH)
         if (visualMatch != null) {
             return applyMatchedDetection(visualMatch, nowNs)
@@ -483,5 +501,122 @@ class AiSubjectTracker(context: Context? = null) {
         }
         val histErr = histSum * 0.5f
         return rgbErr * 0.55f + histErr * 0.45f
+    }
+
+    /**
+     * Fast 16-keypoint 5x5 SAD Sparse Optical Flow on the 96x128 tracking grid (v4.5.0).
+     * Recovers median 2D footstep translation and pairwise scale ratio when walking closer/farther.
+     */
+    private fun trackSparseOpticalFlow(
+        curPx: IntArray,
+        cx: Float,
+        cy: Float,
+        bw: Float,
+        bh: Float,
+        gyroDx: Float,
+        gyroDy: Float
+    ): Triple<Float, Float, Float>? {
+        val w = SMALL_W
+        val h = SMALL_H
+        if (curPx.size != w * h) return null
+        val curLuma = FloatArray(w * h)
+        for (i in curPx.indices) {
+            val c = curPx[i]
+            curLuma[i] = (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f
+        }
+        val prev = prevFlowLuma
+        prevFlowLuma = curLuma
+        if (prev == null || prev.size != curLuma.size) return null
+
+        val prevCx = (cx - gyroDx).coerceIn(0.08f, 0.92f)
+        val prevCy = (cy - gyroDy).coerceIn(0.08f, 0.92f)
+        val x0 = ((prevCx - bw * 0.45f) * w).toInt().coerceIn(3, w - 4)
+        val x1 = ((prevCx + bw * 0.45f) * w).toInt().coerceIn(x0 + 2, w - 3)
+        val y0 = ((prevCy - bh * 0.45f) * h).toInt().coerceIn(3, h - 4)
+        val y1 = ((prevCy + bh * 0.45f) * h).toInt().coerceIn(y0 + 2, h - 3)
+
+        val kps = ArrayList<Triple<Float, Int, Int>>(32)
+        var py = y0
+        while (py <= y1) {
+            var px = x0
+            while (px <= x1) {
+                val idx = py * w + px
+                val gx = kotlin.math.abs(prev[idx + 1] - prev[idx - 1])
+                val gy = kotlin.math.abs(prev[idx + w] - prev[idx - w])
+                val corner = kotlin.math.sqrt(gx * gy)
+                if (corner > 0.08f) kps.add(Triple(corner, px, py))
+                px += 2
+            }
+            py += 2
+        }
+        if (kps.size < 4) return null
+        kps.sortByDescending { it.first }
+        val picked = ArrayList<Pair<Int, Int>>(16)
+        for ((_, kx, ky) in kps) {
+            if (picked.none { kotlin.math.abs(it.first - kx) <= 3 && kotlin.math.abs(it.second - ky) <= 3 }) {
+                picked.add(kx to ky)
+                if (picked.size >= 16) break
+            }
+        }
+        if (picked.size < 4) return null
+
+        val priorPxX = (gyroDx * w).toInt()
+        val priorPxY = (gyroDy * h).toInt()
+        val searchR = 5
+        val matches = ArrayList<IntArray>(16)
+        for ((kx, ky) in picked) {
+            var bestSad = Float.MAX_VALUE
+            var bx = kx + priorPxX
+            var by = ky + priorPxY
+            val cxSearch = kx + priorPxX
+            val cySearch = ky + priorPxY
+            for (dy in -searchR..searchR) {
+                val ny = cySearch + dy
+                if (ny < 2 || ny >= h - 2) continue
+                for (dx in -searchR..searchR) {
+                    val nx = cxSearch + dx
+                    if (nx < 2 || nx >= w - 2) continue
+                    var sad = 0f
+                    for (ry in -2..2) {
+                        val pRow = (ky + ry) * w + kx
+                        val cRow = (ny + ry) * w + nx
+                        for (rx in -2..2) {
+                            sad += kotlin.math.abs(prev[pRow + rx] - curLuma[cRow + rx])
+                        }
+                    }
+                    if (sad < bestSad) {
+                        bestSad = sad
+                        bx = nx
+                        by = ny
+                    }
+                }
+            }
+            if (bestSad / 25f < 0.13f) {
+                matches.add(intArrayOf(kx, ky, bx, by))
+            }
+        }
+        if (matches.size < 4) return null
+
+        val dxs = matches.map { (it[2] - it[0] - priorPxX).toFloat() / w }.sorted()
+        val dys = matches.map { (it[3] - it[1] - priorPxY).toFloat() / h }.sorted()
+        val medDx = dxs[dxs.size / 2].coerceIn(-0.12f, 0.12f)
+        val medDy = dys[dys.size / 2].coerceIn(-0.12f, 0.12f)
+
+        val ratios = ArrayList<Float>(64)
+        for (i in matches.indices) {
+            for (j in i + 1 until matches.size) {
+                val m1 = matches[i]
+                val m2 = matches[j]
+                val d0 = kotlin.math.hypot((m2[0] - m1[0]).toFloat(), (m2[1] - m1[1]).toFloat())
+                val d1 = kotlin.math.hypot((m2[2] - m1[2]).toFloat(), (m2[3] - m1[3]).toFloat())
+                if (d0 >= 4.5f) {
+                    val r = d1 / d0
+                    if (r in 0.72f..1.38f) ratios.add(r)
+                }
+            }
+        }
+        ratios.sort()
+        val medScale = if (ratios.isNotEmpty()) ratios[ratios.size / 2] else 1.0f
+        return Triple(medDx, medDy, medScale)
     }
 }

@@ -109,7 +109,11 @@ class KalmanByteTracker {
 
     fun currentState(): StateSnapshot = StateSnapshot(cx, cy, w, h, vx, vy, missedFrames)
 
-    fun predict(nowNs: Long = System.nanoTime()): StateSnapshot {
+    fun predict(
+        nowNs: Long = System.nanoTime(),
+        gyroDx: Float = 0f,
+        gyroDy: Float = 0f
+    ): StateSnapshot {
         if (!initialized) return currentState()
         val rawDt = if (lastTimestampNs > 0L) (nowNs - lastTimestampNs) / 1_000_000_000f else 0.055f
         val dt = rawDt.coerceIn(0.015f, 0.20f)
@@ -128,8 +132,12 @@ class KalmanByteTracker {
         if (abs(vw) < 0.03f) vw = 0f
         if (abs(vh) < 0.03f) vh = 0f
 
-        cx = (cx + vx * dt).coerceIn(0.05f, 0.95f)
-        cy = (cy + vy * dt).coerceIn(0.05f, 0.95f)
+        // v4.4.0 Gyro-Guided Control Input (u_t): inject hardware rotation shift directly
+        // into Kalman state prior so fast pans immediately move the visual search window.
+        val clampedGyroDx = gyroDx.coerceIn(-0.35f, 0.35f)
+        val clampedGyroDy = gyroDy.coerceIn(-0.35f, 0.35f)
+        cx = (cx + vx * dt + clampedGyroDx).coerceIn(0.05f, 0.95f)
+        cy = (cy + vy * dt + clampedGyroDy).coerceIn(0.05f, 0.95f)
         w = (w + vw * dt).coerceIn(0.10f, 0.76f)
         h = (h + vh * dt).coerceIn(0.10f, 0.78f)
 
