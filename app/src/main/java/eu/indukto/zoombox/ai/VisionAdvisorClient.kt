@@ -2642,7 +2642,7 @@ object VisionAdvisorClient {
                 angles = sub.angles.map { ang ->
                     val sensorZoom = snapToOpticalCrispStep(ang.zoom * zoomBoost, safeCeiling)
                     val newMm = (23f * sensorZoom + 0.5f).toInt()
-                    val updatedLabel = ang.label.replace(Regex("\d+mm"), "${newMm}mm")
+                    val updatedLabel = ang.label.replace(Regex("""\d+mm"""), "${newMm}mm")
                     ang.copy(
                         box = remapBox(ang.box),
                         zoom = sensorZoom,
