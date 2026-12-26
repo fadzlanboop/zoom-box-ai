@@ -116,8 +116,9 @@ import kotlin.math.roundToInt
 
 private val AccentYellow = Color(0xFFFFC83D)
 private val LevelGreen = Color(0xFF4ADE80)
-private val ExpoOutEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
-private val SmoothMorphEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+// iOS-calibrated fluid motion curves (unhurried, weighty Apple Camera feel)
+private val ExpoOutEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+private val SmoothMorphEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
 private val LockGlowBrush = Brush.sweepGradient(
     listOf(
         Color(0xFF38BDF8),
@@ -657,7 +658,7 @@ fun AiViewfinderOverlay(
 ) {
     val animatedRollState = animateFloatAsState(
         targetValue = levelState.rollDegrees,
-        animationSpec = spring(stiffness = 320f, dampingRatio = 0.84f),
+        animationSpec = spring(stiffness = 180f, dampingRatio = 0.88f),
         label = "horizon_roll"
     )
     val isLevel by remember { derivedStateOf { abs(animatedRollState.value) <= 1.8f } }
@@ -802,7 +803,7 @@ fun AiViewfinderOverlay(
                 initialValue = 0f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1500, easing = LinearEasing),
+                    animation = tween(durationMillis = 2200, easing = LinearEasing),
                     repeatMode = RepeatMode.Restart
                 ),
                 label = "sparkle_phase"
@@ -864,31 +865,31 @@ fun AiViewfinderOverlay(
         }
 
         // 0B. Reference-video 3-phase LOCKED animation:
-        //   Phase 1 (0..450ms):  Glowing frame approaches & closes in from full screen (1.0) onto the AI target/crop box
-        //   Phase 2 (450..830ms): Brief crisp hold on the target crop box with dark outer mask so user sees exact AI framing
-        //   Phase 3 (830..1280ms): Frame smoothly expands back to full viewfinder (1.0) in sync with real hardware zoom-in!
+        //   Phase 1 (0..680ms):    Glowing frame glides gently from full screen (1.0) onto the AI target/crop box
+        //   Phase 2 (680..1160ms): Calm iOS-style hold on the target crop box with dark outer mask so framing reads clearly
+        //   Phase 3 (1160..1880ms): Frame expands smoothly to full viewfinder (1.0) in sync with real hardware zoom-in
         val frameApproachAnim = remember(aiState.stage, result) { Animatable(0f) }
         val zoomExpandAnim = remember(aiState.stage, result) { Animatable(0f) }
         LaunchedEffect(aiState.stage, result) {
             if (aiState.stage == AiFlowStage.LOCKED && result != null) {
                 frameApproachAnim.snapTo(0f)
                 zoomExpandAnim.snapTo(0f)
-                // Phase 1: Frame smoothly approaches & hugs the AI recommended crop area (450ms, ExpoOut)
+                // Phase 1: Frame glides gently & hugs the AI recommended crop area (680ms, iOS fluid ease-out)
                 frameApproachAnim.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 450, easing = ExpoOutEasing)
+                    animationSpec = tween(durationMillis = 680, easing = ExpoOutEasing)
                 )
-                // Phase 2: Hold cleanly on target crop preview so framing is clearly readable (380ms)
-                delay(380L)
-                // Phase 3: Expand frame to full viewfinder edges simultaneously with VSync hardware zoom-in (450ms)
+                // Phase 2: Calm hold on target crop preview so framing is clearly readable (480ms)
+                delay(480L)
+                // Phase 3: Expand frame to full viewfinder edges simultaneously with VSync hardware zoom-in (720ms)
                 zoomExpandAnim.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 450, easing = SmoothMorphEasing)
+                    animationSpec = tween(durationMillis = 720, easing = SmoothMorphEasing)
                 )
             }
         }
         val lockedUiRevealed by remember(aiState.stage, result) {
-            derivedStateOf { zoomExpandAnim.value >= 0.72f }
+            derivedStateOf { zoomExpandAnim.value >= 0.65f }
         }
         if (aiState.stage == AiFlowStage.LOCKED && aiState.showBoxOverlay && result != null) {
             val targetCropFrac = (1f / result.suggestedZoom.coerceIn(1.25f, 4.2f)).coerceIn(0.32f, 0.78f)
@@ -1223,12 +1224,12 @@ fun AiViewfinderOverlay(
         if (aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null) {
             val animXState = animateFloatAsState(
                 targetValue = alignNormX,
-                animationSpec = spring(stiffness = 240f, dampingRatio = 0.84f),
+                animationSpec = spring(stiffness = 155f, dampingRatio = 0.88f),
                 label = "align_x"
             )
             val animYState = animateFloatAsState(
                 targetValue = alignNormY,
-                animationSpec = spring(stiffness = 240f, dampingRatio = 0.84f),
+                animationSpec = spring(stiffness = 155f, dampingRatio = 0.88f),
                 label = "align_y"
             )
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1322,9 +1323,9 @@ fun AiViewfinderOverlay(
             // Top Frosted-Glass Description Card (reference video 00:05)
             AnimatedVisibility(
                 visible = lockedUiRevealed,
-                enter = fadeIn(tween(220, easing = ExpoOutEasing)) +
-                    slideInVertically(tween(260, easing = ExpoOutEasing)) { -it / 4 },
-                exit = fadeOut(tween(150)),
+                enter = fadeIn(tween(380, easing = ExpoOutEasing)) +
+                    slideInVertically(tween(440, easing = SmoothMorphEasing)) { -it / 4 },
+                exit = fadeOut(tween(260, easing = ExpoOutEasing)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 14.dp, start = 14.dp, end = 48.dp)
@@ -1363,9 +1364,9 @@ fun AiViewfinderOverlay(
             // Top row aligns with AI Siap (36dp), Bottom row aligns with Ghost/Info/Review (32dp).
             AnimatedVisibility(
                 visible = lockedUiRevealed,
-                enter = fadeIn(tween(220, easing = ExpoOutEasing)) +
-                    slideInVertically(tween(260, easing = ExpoOutEasing)) { it / 3 },
-                exit = fadeOut(tween(150)),
+                enter = fadeIn(tween(380, easing = ExpoOutEasing)) +
+                    slideInVertically(tween(440, easing = SmoothMorphEasing)) { it / 3 },
+                exit = fadeOut(tween(260, easing = ExpoOutEasing)),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()

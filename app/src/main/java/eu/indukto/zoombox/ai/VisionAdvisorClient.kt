@@ -1487,6 +1487,13 @@ object VisionAdvisorClient {
                         boxSpan > 0.58f -> min(z, boxAdaptive.coerceAtLeast(1.25f)).coerceIn(1.25f, 1.50f)
                         else -> ((z * 0.45f) + (boxAdaptive * 0.55f)).coerceIn(1.25f, 4.2f)
                     }
+                    // When the user intentionally sized the manual white ZoomBox before pressing AI Guide
+                    // (e.g. 38mm / 1.65x), respect that framing scale (with +/- lookahead freedom) so AI
+                    // optimizes the angle around their chosen white box instead of jumping back to wide 29mm!
+                    if (previousZoom > 1.15f) {
+                        val userMinZ = (previousZoom * 0.88f).coerceAtLeast(1.25f)
+                        z = max(z, userMinZ).coerceIn(1.25f, 4.2f)
+                    }
                     z = (kotlin.math.round(z * 20f) / 20f).coerceIn(1.25f, 4.2f)
                 } else if (i == 1) {
                     val primaryZ = out.firstOrNull()?.zoom ?: boxAdaptive
@@ -1675,7 +1682,7 @@ object VisionAdvisorClient {
         val safeZoom = currentZoom.coerceAtLeast(1.0f)
         val whiteFrac = (1.0f / safeZoom).coerceIn(0.18f, 1.0f)
         // Invisible outer lookahead margin: +45% beyond the visible white box, minimum 55% of full frame
-        val lookaheadFrac = if (safeZoom < 1.15f) 1.0f else (whiteFrac * 1.45f).coerceIn(0.55f, 1.0f)
+        val lookaheadFrac = if (safeZoom < 1.12f) 1.0f else (whiteFrac * 1.42f).coerceIn(0.45f, 1.0f)
 
         if (lookaheadFrac >= 0.98f) {
             val pad = ((1.0f - whiteFrac) * 0.5f).coerceIn(0f, 0.42f)

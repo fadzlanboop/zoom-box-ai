@@ -478,13 +478,13 @@ private fun BoxScope.ZoomBoxOverlay(
     val boxScale by boxScaleFlow.collectAsState()
     val animatedBoxWidthFraction by animateFloatAsState(
         targetValue = boxScale,
-        animationSpec = spring(stiffness = 350f, dampingRatio = 0.68f),
+        animationSpec = spring(stiffness = 210f, dampingRatio = 0.86f),
         label = "box_width_fraction"
     )
     val overshootZoom by overshootZoomFlow.collectAsState()
     val animatedOvershootZoom by animateFloatAsState(
         targetValue = overshootZoom,
-        animationSpec = spring(stiffness = 550f, dampingRatio = 0.6f),
+        animationSpec = spring(stiffness = 320f, dampingRatio = 0.82f),
         label = "zoom_overshoot"
     )
     // Box-domain stretch for the current overshoot. Derived from the target
@@ -1670,14 +1670,14 @@ private fun CameraUiContent(
                 // overlay is opaque.
                 AnimatedVisibility(
                     visible = showSettingsPage,
-                    enter = fadeIn(tween(durationMillis = 150)) +
+                    enter = fadeIn(tween(durationMillis = 280, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) +
                             slideInHorizontally(
-                                animationSpec = tween(durationMillis = 200),
+                                animationSpec = tween(durationMillis = 380, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
                                 initialOffsetX = { it }
                             ),
-                    exit = fadeOut(tween(durationMillis = 150)) +
+                    exit = fadeOut(tween(durationMillis = 240, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) +
                            slideOutHorizontally(
-                                animationSpec = tween(durationMillis = 180),
+                                animationSpec = tween(durationMillis = 320, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
                                 targetOffsetX = { it }
                             )
                 ) {
@@ -1696,8 +1696,8 @@ private fun CameraUiContent(
                 // TutorialStep.Swipe becomes visible.
                 AnimatedVisibility(
                     visible = tutorialStep != null,
-                    enter = fadeIn(tween(durationMillis = 240)),
-                    exit = fadeOut(tween(durationMillis = 200))
+                    enter = fadeIn(tween(durationMillis = 360, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))),
+                    exit = fadeOut(tween(durationMillis = 280, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)))
                 ) {
                     val step = tutorialStep ?: return@AnimatedVisibility
                     TutorialOverlay(
@@ -2822,10 +2822,10 @@ fun CameraActiveScreen(
                         }
                         val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
                         val learnedHint = AiLearningMemory.buildPromptStyleHint(aiContext)
-                        // On a fresh AI button press (no detail tap), always inspect the full 1.0x
-                        // wide frame so switching from a far subject to a close subject (motorcycle,
-                        // fan, person) immediately sees the whole subject and expands the white box!
-                        val scanZoomContext = if (tapped == null) 1.0f else currentZoomNow
+                        // Honor the user's manual white ZoomBox frame (e.g. 38mm / 1.65x) if they sized it
+                        // before pressing AI Guide — VisionAdvisorClient automatically adds a +42% invisible
+                        // outer lookahead margin around the white frame to find the best angle!
+                        val scanZoomContext = currentZoomNow.coerceAtLeast(1.0f)
                         val res = VisionAdvisorClient.analyzeFrame(
                             bitmap = snap,
                             currentZoom = scanZoomContext,
@@ -2930,6 +2930,7 @@ fun CameraActiveScreen(
         // Drives activeCamera.cameraControl.setZoomRatio directly via withFrameNanos without mutating any
         // Compose State in CameraActiveScreen root — guarantees silky 60/120fps with 0 screen recompositions!
         val currentHwZoomRef = remember { androidx.compose.runtime.mutableFloatStateOf(1.0f) }
+        var isZoomingOutAfterAi by remember { mutableStateOf(false) }
         LaunchedEffect(aiFramingState.stage, aiFramingState.showBoxOverlay, aiFramingState.autoZoomEnabled, activeCamera, isFrontCamera, selectedLensRole) {
             val camCtrl = activeCamera?.cameraControl
             val maxHw = activeCamera?.cameraInfo?.zoomState?.value?.maxZoomRatio?.coerceAtLeast(1.0f) ?: 1.0f
@@ -2940,31 +2941,54 @@ fun CameraActiveScreen(
                 selectedLensRole == LensRole.PRIMARY &&
                 camCtrl != null
             if (!shouldHwZoom) {
-                if (currentHwZoomRef.floatValue > 1.01f) {
+                val startZ = currentHwZoomRef.floatValue
+                if (startZ > 1.01f && camCtrl != null) {
+                    // Unhurried iPhone-style 560ms VSync quartic ease-out zoom-out back to 1.0x (ZERO hard-cut blink!)
+                    isZoomingOutAfterAi = true
+                    val outDurationNs = 560_000_000L
+                    val startNs = withFrameNanos { it }
+                    while (true) {
+                        val nowNs = withFrameNanos { it }
+                        val t = ((nowNs - startNs).toFloat() / outDurationNs.toFloat()).coerceIn(0f, 1f)
+                        val inv = 1f - t
+                        val eased = 1f - inv * inv * inv * inv
+                        val z = (startZ + (1.0f - startZ) * eased).coerceAtLeast(1.0f)
+                        currentHwZoomRef.floatValue = z
+                        runCatching { camCtrl.setZoomRatio(z) }
+                        if (t >= 1f) break
+                    }
                     currentHwZoomRef.floatValue = 1.0f
-                    runCatching { camCtrl?.setZoomRatio(1.0f) }
+                    runCatching { camCtrl.setZoomRatio(1.0f) }
+                    isZoomingOutAfterAi = false
+                } else {
+                    currentHwZoomRef.floatValue = 1.0f
+                    isZoomingOutAfterAi = false
                 }
                 return@LaunchedEffect
             }
+            isZoomingOutAfterAi = false
             viewModel.digitalZoomRatio.collect { rawTarget ->
                 val targetZ = rawTarget.coerceIn(1.25f, maxHw.coerceAtMost(4.5f))
                 val startZ = currentHwZoomRef.floatValue.coerceIn(1.0f, maxHw)
                 if (kotlin.math.abs(targetZ - startZ) < 0.01f) return@collect
                 if (startZ <= 1.02f) {
-                    // Hold 1.0x for 830ms while Phase 1 (450ms approach) + Phase 2 (380ms hold) play cleanly
-                    kotlinx.coroutines.delay(830L)
+                    // Hold 1.0x for 1160ms while Phase 1 (680ms approach) + Phase 2 (480ms hold) play cleanly
+                    kotlinx.coroutines.delay(1160L)
                 }
-                val durationNs = 450_000_000L
+                // Unhurried iPhone-style 720ms optical-feel VSync zoom-in synced 1:1 with Phase 3 frame expand
+                val durationNs = 720_000_000L
                 val startNs = withFrameNanos { it }
                 while (true) {
                     val nowNs = withFrameNanos { it }
                     val t = ((nowNs - startNs).toFloat() / durationNs.toFloat()).coerceIn(0f, 1f)
-                    // Apple/Emil silky expo-out / cubic ease-in-out curve
-                    val eased = if (t < 0.5f) {
-                        4f * t * t * t
+                    // iOS fluid S-curve (gentle start, long silky deceleration tail like iPhone Camera)
+                    val eased = if (t < 0.4f) {
+                        val u = t / 0.4f
+                        0.32f * u * u * u
                     } else {
-                        val u = -2f * t + 2f
-                        1f - (u * u * u) * 0.5f
+                        val u = (t - 0.4f) / 0.6f
+                        val inv = 1f - u
+                        0.32f + 0.68f * (1f - inv * inv * inv)
                     }
                     val z = (startZ + (targetZ - startZ) * eased).coerceIn(1.0f, maxHw)
                     currentHwZoomRef.floatValue = z
@@ -3139,7 +3163,7 @@ fun CameraActiveScreen(
             vfHeight = vfHeight,
             aspectRatio = aspectRatio,
             showFocalLabel = aiFramingState.stage == AiFlowStage.IDLE && aiFramingState.successToast == null,
-            suppressZoomBox = aiFramingState.stage == AiFlowStage.LOCKED && aiFramingState.showBoxOverlay && aiFramingState.autoZoomEnabled,
+            suppressZoomBox = isZoomingOutAfterAi || (aiFramingState.stage == AiFlowStage.LOCKED && aiFramingState.showBoxOverlay && aiFramingState.autoZoomEnabled),
             gridAlpha = gridAlpha,
             parentWidth = totalWidth,
             parentHeight = totalHeight,
@@ -3195,10 +3219,10 @@ fun CameraActiveScreen(
         ) {
             AnimatedVisibility(
                 visible = showToast,
-                enter = fadeIn(tween(160, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))) +
-                    scaleIn(tween(240, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)), initialScale = 0.88f),
-                exit = fadeOut(tween(180, easing = CubicBezierEasing(0.4f, 0f, 1f, 1f))) +
-                    scaleOut(tween(200, easing = CubicBezierEasing(0.4f, 0f, 1f, 1f)), targetScale = 0.90f)
+                enter = fadeIn(tween(280, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) +
+                    scaleIn(tween(380, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)), initialScale = 0.88f),
+                exit = fadeOut(tween(260, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) +
+                    scaleOut(tween(320, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)), targetScale = 0.90f)
             ) {
                 // Snapshot always names a look (see invariant above), so a plain
                 // read is safe across both enter and exit recompositions.
@@ -3617,11 +3641,11 @@ fun CameraActiveScreen(
                     // bubble reads as enlarging into the panel (and melting
                     // back on close) instead of cross-dissolving. EaseInOutCubic
                     // matches the splash reveal curve used elsewhere.
-                    val morphEasing = EaseInOutCubic
+                    val morphEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
                     val pivot = TransformOrigin(0.5f, 1f)
                     val expanding = targetState != MorphMode.BUBBLE
-                    val enterScale = if (expanding) 0.8f else 0.9f
-                    val enterDuration = if (expanding) 320 else 240
+                    val enterScale = if (expanding) 0.84f else 0.92f
+                    val enterDuration = if (expanding) 460 else 360
                     ContentTransform(
                         targetContentEnter = fadeIn(
                             tween(enterDuration, easing = morphEasing)
@@ -3631,16 +3655,16 @@ fun CameraActiveScreen(
                             transformOrigin = pivot
                         ),
                         initialContentExit = fadeOut(
-                            tween(180, easing = morphEasing)
+                            tween(260, easing = morphEasing)
                         ) + scaleOut(
-                            tween(180, easing = morphEasing),
-                            targetScale = 0.88f,
+                            tween(260, easing = morphEasing),
+                            targetScale = 0.90f,
                             transformOrigin = pivot
                         ),
                         sizeTransform = SizeTransform(
                             clip = false,
                             sizeAnimationSpec = { _, _ ->
-                                tween<IntSize>(320, easing = morphEasing)
+                                tween<IntSize>(460, easing = morphEasing)
                             }
                         )
                     )
@@ -3747,7 +3771,12 @@ fun CameraActiveScreen(
                             executor = mainExecutor,
                             targetRotation = capturedRot,
                             onCaptured = { rawFile ->
-                                if (hwZoomed) {
+                                val wasAiActive = aiFramingState.stage == AiFlowStage.LOCKED ||
+                                    aiFramingState.stage == AiFlowStage.ALIGN_CAMERA ||
+                                    aiFramingState.showBoxOverlay
+                                // For AI Compose shots, skip the abrupt 0ms setZoomRatio(1.0f) hard-cut;
+                                // transitioning aiFramingState -> IDLE triggers the smooth 320ms VSync zoom-out!
+                                if (hwZoomed && !wasAiActive) {
                                     runCatching { hwCam?.cameraControl?.setZoomRatio(1.0f) }
                                 }
                                 viewModel.processAndSavePhoto(
@@ -3761,9 +3790,6 @@ fun CameraActiveScreen(
                                     hardwareZoomApplied = hwZoomed,
                                     appliedHardwareZoomRatio = if (hwZoomed) appliedHwZoom else 1.0f
                                 )
-                                val wasAiActive = aiFramingState.stage == AiFlowStage.LOCKED ||
-                                    aiFramingState.stage == AiFlowStage.ALIGN_CAMERA ||
-                                    aiFramingState.showBoxOverlay
                                 if (wasAiActive) {
                                     subjectTracker.reset()
                                     if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
@@ -4099,7 +4125,7 @@ fun CameraActiveScreen(
                         // "mushy press". A 120 ms tween (default easing
                         // = FastOutSlowInEasing) feels closer to a real
                         // shutter button: fast down, fast back.
-                        animationSpec = tween(durationMillis = 120),
+                        animationSpec = tween(durationMillis = 240, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
                         label = "shutter_scale"
                     )
                     Box(
