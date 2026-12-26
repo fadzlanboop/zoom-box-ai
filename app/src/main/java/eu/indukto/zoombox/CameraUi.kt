@@ -3597,25 +3597,29 @@ fun CameraActiveScreen(
         // rendered content to (vfTop + vfHeight - spec offset) so the bubble
         // sits ~10dp above the viewfinder bottom edge per the Figma
         // `control-bubble` block (top 61.38%, bottom reserve 31.69%).
-        val morphBottomAnchorPx = with(LocalDensity.current) { (vfTop + vfHeight + 54.dp).roundToPx() }
+        val morphDensity = LocalDensity.current
+        val vfBottomPx = with(morphDensity) { (vfTop + vfHeight).roundToPx() }
+        val screenHeightPx = with(morphDensity) { maxHeight.roundToPx() }
+        val deckReservePx = with(morphDensity) { 218.dp.roundToPx() }
+        val minBelowVfGapPx = with(morphDensity) { 10.dp.roundToPx() }
+        val maxBubbleBottomPx = (screenHeightPx - deckReservePx).coerceAtLeast(vfBottomPx + minBelowVfGapPx)
         Box(
             modifier = Modifier
-                // Anchor content at horizontal center + viewfinder bottom so the
-                // morph reads as the bubble staying put while the panel grows
-                // upward, instead of leaving the bubble stuck on the left edge of
-                // the screen. The previous layout block reported placeable.width as
-                // its own bounds and placed at x=0, which overrode any outer
-                // contentAlignment and visually pinned the bubble to the screen's
-                // left edge during the morph. We now return constraints.maxWidth
-                // (= boxWidth from BoxWithConstraints) and place the placeable at
-                // the layout's horizontal center.
                 .layout { measurable, constraints ->
                     val placeable = measurable.measure(constraints)
                     layout(constraints.maxWidth, placeable.height) {
                         val centerX = (constraints.maxWidth - placeable.width) / 2
+                        val availableGap = (maxBubbleBottomPx - vfBottomPx).coerceAtLeast(0)
+                        val idealTop = if (availableGap >= placeable.height + minBelowVfGapPx) {
+                            // Center cleanly in the black space between viewfinder and AI strip
+                            vfBottomPx + (availableGap - placeable.height) / 2
+                        } else {
+                            // Compact screen fallback: keep clear of AI strip bottom deck
+                            (maxBubbleBottomPx - placeable.height).coerceAtLeast(vfBottomPx - placeable.height / 2)
+                        }
                         placeable.place(
                             x = centerX,
-                            y = morphBottomAnchorPx - placeable.height
+                            y = idealTop
                         )
                     }
                 },
@@ -4065,7 +4069,7 @@ fun CameraActiveScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 26.dp, end = 24.dp, top = 2.dp, bottom = 10.dp),
+                    .padding(start = 26.dp, end = 24.dp, top = 8.dp, bottom = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
