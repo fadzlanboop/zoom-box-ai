@@ -2,6 +2,7 @@ package eu.indukto.zoombox.ai
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.objects.DetectedObject

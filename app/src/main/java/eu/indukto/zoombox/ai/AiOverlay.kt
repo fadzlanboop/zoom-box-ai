@@ -2221,7 +2221,7 @@ fun AiViewfinderOverlay(
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
-                            ) { onQuickLock() }
+                            ) { onAlignedLock() }
                     )
                 }
 
