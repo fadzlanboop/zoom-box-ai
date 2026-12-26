@@ -3827,7 +3827,7 @@ fun CameraActiveScreen(
                 )
                 applyAiRecommendation(updated)
             },
-            nativeFocalMm = nativeFocalForCrop ?: 24f,
+            nativeFocalMm = viewModel.getCurrentLensProfile()?.equivFocalMm ?: viewModel.lensCatalogResult?.primary?.equivFocalMm ?: 24f,
             onApplyEvNudge = { delta ->
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 val curEv = viewModel.exposure.value
