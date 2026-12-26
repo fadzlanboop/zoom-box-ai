@@ -359,7 +359,7 @@ object VisionAdvisorClient {
         return "Pro photographer AI (z=${zStr}x,23mm,$orientTag,$intentTag,$lightTags,$pitchTag).$taste$focusTag$lookaheadTag$mlTag " +
             "Rules: " +
             "1)CENTER_AND_THIRDS: For any single hero subject (object, sunset/sunburst, glass reflection, wildlife, boat/villa, distant span<0.28), make angle#1 CENTER_DOMINANT (0.50,0.50) & angle#2 RULE_OF_THIRDS (0.33/0.67). Use RULE_OF_THIRDS as #1 ONLY for dual subjects/environmental portraits with leading lines. Never force Golden Ratio. " +
-            "2)OPEN_SCENE, NATURE & SUNSET: for nature/sky/sunset/scenic shots, center the main focal anchor or warm sunset/sunburst glow at (0.50,0.44-0.50) while keeping balanced left & right surrounding elements (trees, clouds, hills, silhouettes, reflections) inside the frame (never cut off one side). Trim only messy bottom foreground/clutter; chase warm golden sunset/sunburst glow (1.3-3.2x), avoid cold washed-out white glare. " +
+            "2)TANGIBLE_SUBJECT_FIRST (NO EMPTY SKY): NEVER pick plain/blank sky or ordinary clouds as the main subject when real physical objects exist (trees, foliage, street lamps, buildings, plants, architecture, pathways, people). Frame real trees/objects/landmarks as the dominant hero (>=55% of frame, keeping side trees/elements balanced; plain sky <=40% unless dramatic golden sunset/moon). Place horizon/treeline at mid/upper-mid (y=0.35..0.52), never tilting up into mostly empty sky. " +
             "3)PRO_BRAIN: Dual-layer foreground+landmark on thirds (1.8-3.2x); natural/architectural frame-in-frame. Zoom>=1.25x always (never 1.0x). " +
             "4)angleTip: 1 crisp move + what clutter was cropped out. Return 2-3 varied angles. " +
             "Reply ONLY minified JSON in $lang: " +
@@ -820,7 +820,12 @@ object VisionAdvisorClient {
         val isArchDoorwayFrame = upperGapLuma > 108f &&
             (upperGapLuma - sideEdgeLuma) > 32f &&
             (upperGapLuma - topEdgeLuma) > 28f
-        val isSideFlankFrame = (upperGapLuma - sideEdgeLuma) > 34f && upperGapLuma > 110f
+        // Only trigger NATURAL_FRAME_GAP for genuine enclosed portals (dark top overhang + dark sides),
+        // NEVER for ordinary open sky sitting above trees/roofs!
+        val isSideFlankFrame = (upperGapLuma - sideEdgeLuma) > 38f &&
+            (upperGapLuma - topEdgeLuma) > 32f &&
+            upperGapLuma > 110f &&
+            topEdgeLuma < 125f
         val hasNaturalFrameGap = isWindowTunnelFrame || isArchDoorwayFrame || isSideFlankFrame
         val frameGapType = when {
             isWindowTunnelFrame -> "WINDOW_TUNNEL_FRAME"
@@ -2178,14 +2183,17 @@ object VisionAdvisorClient {
                 val category = parseSceneCategory(sObj.optString("sceneCategory").ifBlank { sObj.optString("category") })
                 val rawBox = parseBox(sObj.optJSONArray("box"), AiNormalizedBox(0.22f, 0.16f, 0.80f, 0.84f))
                 val isOpenScene = category in setOf(SceneCategory.LANDSCAPE, SceneCategory.TREE_ARCH, SceneCategory.COMBINED, SceneCategory.SKY)
-                val sBox = when {
+                val rawSBox = when {
                     bitmap != null && isOpenScene && max(rawBox.width, rawBox.height) > 0.64f ->
                         findBestPhotogenicSubCrop(bitmap)
                     !isOpenScene && mlDetections.isNotEmpty() ->
                         refineBoxWithMlKit(rawBox, mlDetections)
                     else -> rawBox
                 }
-                val angles = parseAngles(sObj.optJSONArray("angles"), sBox, previousZoom, category, isIndonesian, lighting)
+                val sBox = if (bitmap != null) {
+                    guardAgainstEmptySkyBox(bitmap, rawSBox, lighting)
+                } else rawSBox
+                val angles = parseAngles(sObj.optJSONArray("angles"), sBox, previousZoom, category, isIndonesian, lighting, bitmap)
                 subjects.add(
                     AiDetectedSubject(
                         name = name,
@@ -2208,8 +2216,9 @@ object VisionAdvisorClient {
                 if (isIndonesian) "Subjek Utama" else "Main Subject"
             }
             val category = parseSceneCategory(json.optString("sceneCategory").ifBlank { json.optString("category") })
-            val fallbackBox = parseBox(json.optJSONArray("box"), AiNormalizedBox(0.18f, 0.14f, 0.82f, 0.86f))
-            val angles = parseAngles(json.optJSONArray("angles"), fallbackBox, previousZoom, category, isIndonesian, lighting)
+            val rawFallbackBox = parseBox(json.optJSONArray("box"), AiNormalizedBox(0.18f, 0.14f, 0.82f, 0.86f))
+            val fallbackBox = if (bitmap != null) guardAgainstEmptySkyBox(bitmap, rawFallbackBox, lighting) else rawFallbackBox
+            val angles = parseAngles(json.optJSONArray("angles"), fallbackBox, previousZoom, category, isIndonesian, lighting, bitmap)
             subjects.add(
                 AiDetectedSubject(
                     name = subject,
@@ -2531,13 +2540,92 @@ object VisionAdvisorClient {
         return (kotlin.math.round(raw * 20f) / 20f).coerceIn(1.25f, 4.8f)
     }
 
+    /**
+     * Computer-vision Anti-Empty-Sky Guard (< 1ms):
+     * Detects when a candidate box is dominated (> 60%) by plain blue/white sky with low edge texture
+     * while tangible physical subjects (trees, foliage, street lamps, walls, objects) exist below or
+     * beside it, and pulls the box down onto the richest physical subject/treeline region so the shot
+     * stays grounded with real objects instead of 80% empty sky.
+     */
+    private fun guardAgainstEmptySkyBox(
+        bitmap: Bitmap,
+        box: AiNormalizedBox,
+        lighting: SceneLightingProfile?
+    ): AiNormalizedBox {
+        if (lighting?.isGoldenHour == true) return box
+        if (box.centerY > 0.50f) return box
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+
+        fun regionMetrics(t: Float, l: Float, b: Float, r: Float): Triple<Float, Float, Float> {
+            val x0 = (l * w).toInt().coerceIn(0, w - 2)
+            val x1 = (r * w).toInt().coerceIn(x0 + 1, w - 1)
+            val y0 = (t * h).toInt().coerceIn(0, h - 2)
+            val y1 = (b * h).toInt().coerceIn(y0 + 1, h - 1)
+            val sx = ((x1 - x0) / 10).coerceAtLeast(1)
+            val sy = ((y1 - y0) / 10).coerceAtLeast(1)
+            var skyCnt = 0
+            var greenObjCnt = 0
+            var edgeSum = 0.0
+            var cnt = 0
+            for (y in y0 until y1 step sy) {
+                for (x in x0 until x1 step sx) {
+                    val c = bitmap.getPixel(x, y)
+                    val cr = (c shr 16) and 0xFF
+                    val cg = (c shr 8) and 0xFF
+                    val cb = c and 0xFF
+                    val luma = 0.299f * cr + 0.587f * cg + 0.114f * cb
+                    val isPlainSky = luma > 135f && cb >= cr - 8 && (max(cr, max(cg, cb)) - min(cr, min(cg, cb))) < 75
+                    if (isPlainSky) skyCnt++
+                    if (cg > cr + 4 && cg > cb + 4 && luma < 195f) greenObjCnt++
+                    val nx = (x + sx).coerceAtMost(w - 1)
+                    val ny = (y + sy).coerceAtMost(h - 1)
+                    val cx = bitmap.getPixel(nx, y)
+                    val cy = bitmap.getPixel(x, ny)
+                    val ex = abs(cr - ((cx shr 16) and 0xFF)) + abs(cg - ((cx shr 8) and 0xFF)) + abs(cb - (cx and 0xFF))
+                    val ey = abs(cr - ((cy shr 16) and 0xFF)) + abs(cg - ((cy shr 8) and 0xFF)) + abs(cb - (cy and 0xFF))
+                    edgeSum += (ex + ey) * 0.5
+                    cnt++
+                }
+            }
+            val n = cnt.coerceAtLeast(1).toFloat()
+            return Triple(skyCnt / n, (edgeSum / n).toFloat(), greenObjCnt / n)
+        }
+
+        val (boxSky, boxEdge, _) = regionMetrics(box.top, box.left, box.bottom, box.right)
+        val (groundSky, groundEdge, groundGreen) = regionMetrics(0.36f, 0.08f, 0.86f, 0.92f)
+        val isEmptySkyTarget = boxSky >= 0.56f &&
+            groundSky < 0.45f &&
+            (groundEdge > boxEdge * 1.18f || groundGreen > 0.16f)
+        if (!isEmptySkyTarget) return box
+
+        // Scan 3 candidate physical regions across the middle/lower treeline & side objects
+        val candidates = listOf(
+            AiNormalizedBox(0.32f, 0.14f, 0.78f, 0.86f), // balanced treeline + side objects
+            AiNormalizedBox(0.34f, 0.08f, 0.80f, 0.68f), // left-anchored trees/pole + center
+            AiNormalizedBox(0.34f, 0.32f, 0.80f, 0.92f)  // right-anchored trees/roof + center
+        )
+        var bestBox = candidates.first()
+        var bestScore = -1f
+        for (cand in candidates) {
+            val (cSky, cEdge, cGreen) = regionMetrics(cand.top, cand.left, cand.bottom, cand.right)
+            val score = cEdge * 1.0f + cGreen * 140f - (cSky * 95f)
+            if (score > bestScore) {
+                bestScore = score
+                bestBox = cand
+            }
+        }
+        return bestBox
+    }
+
     private fun parseAngles(
         anglesArr: JSONArray?,
         fallbackBox: AiNormalizedBox,
         previousZoom: Float,
         category: SceneCategory,
         isIndonesian: Boolean,
-        lighting: SceneLightingProfile? = null
+        lighting: SceneLightingProfile? = null,
+        bitmap: Bitmap? = null
     ): List<AiAngleOption> {
         val opticalCrispCeiling = predictSafeCrispZoomCeiling(lighting)
         val adaptiveZoom = computeDistanceAdaptiveZoom(fallbackBox, category)
@@ -2546,7 +2634,8 @@ object VisionAdvisorClient {
         if (anglesArr != null) {
             for (i in 0 until min(anglesArr.length(), 3)) {
                 val obj = anglesArr.optJSONObject(i) ?: continue
-                val b = parseBox(obj.optJSONArray("box"), fallbackBox)
+                val rawAngleB = parseBox(obj.optJSONArray("box"), fallbackBox)
+                val b = if (bitmap != null) guardAgainstEmptySkyBox(bitmap, rawAngleB, lighting) else rawAngleB
                 val boxSpan = max(b.width, b.height)
                 val boxArea = (b.width * b.height).coerceIn(0.005f, 1.0f)
                 val isTrulyCloseFullFrame = b.width > 0.72f && b.height > 0.68f

@@ -13,8 +13,8 @@ android {
     minSdk = 29
     targetSdk = 36
     val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
-    versionCode = 40002 + ciRunNumber
-    versionName = if (ciRunNumber > 0) "4.0.2-b$ciRunNumber" else "4.0.2"
+    versionCode = 40005 + ciRunNumber
+    versionName = if (ciRunNumber > 0) "4.0.5-b$ciRunNumber" else "4.0.5"
     ndk {
       // Drop x86/x86_64 PC-emulator binaries while keeping both 64-bit & 32-bit real Android phones
       abiFilters += listOf("arm64-v8a", "armeabi-v7a")

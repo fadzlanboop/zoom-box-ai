@@ -3089,6 +3089,18 @@ fun CameraActiveScreen(
                 .height(vfHeight)
                 .clip(RoundedCornerShape(16.dp))
         ) {
+        // Freeze-frame cover for manual ZoomBox hardware-zoom capture: hides the brief
+        // 1.0x -> 2x/5x -> 1.0x hardware sensor zoom window so the live 1.0x viewfinder + white
+        // ZoomBox frame NEVER visibly jumps/zooms when pressing shutter, while still capturing
+        // full 12MP hardware in-sensor zoomed detail!
+        var manualZoomFreezeCover by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+        LaunchedEffect(manualZoomFreezeCover) {
+            if (manualZoomFreezeCover != null) {
+                kotlinx.coroutines.delay(2200L)
+                manualZoomFreezeCover = null
+            }
+        }
+
         // Live Ambient Auto-Filter Engine: automatically adapts film LUT to live lighting
         // (golden hour, low-light moody, backlit sunlit spill, cool daylight, lush foliage)
         // with 2-reading hysteresis so the preview smoothly crossfades without flickering.
@@ -3159,6 +3171,9 @@ fun CameraActiveScreen(
             onImageCapture = { activeImageCapture = it },
             onCameraReady = { activeCamera = it },
             onFlingFired = { direction ->
+                if (aiFramingState.autoFilterEnabled) {
+                    aiFramingState = aiFramingState.copy(autoFilterEnabled = false)
+                }
                 viewModel.cycleLook(direction)
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 toastLookIdSnapshot = viewModel.activeLookId.value
@@ -3171,6 +3186,16 @@ fun CameraActiveScreen(
             onZoomOvershoot = { zoomOvershoot.value = it },
             onSnapshotProviderReady = { snapshotProviderRef.value = it }
         )
+
+        // Seamless 1.0x freeze-frame cover during manual ZoomBox hardware-zoom capture
+        manualZoomFreezeCover?.let { frozen ->
+            androidx.compose.foundation.Image(
+                bitmap = frozen,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // Countdown timer overlay
         if (timerCountdown > 0) {
@@ -3891,29 +3916,19 @@ fun CameraActiveScreen(
                                     aiFramingState.showBoxOverlay
                                 // Zero-blink post-capture zoom-out: for AI Compose shots set isZoomingOutAfterAi=true
                                 // synchronously BEFORE stage -> IDLE (eliminating any 1-frame white-box flash!).
-                                // For manual hwZoomed shots, smoothly ease hardware zoom back to 1.0x over 360ms.
+                                // For manual ZoomBox hwZoomed shots, snap hardware zoom straight back to 1.0x
+                                // underneath the 1.0x freeze-frame cover, wait ~110ms for 1.0x frames to settle,
+                                // then lift the cover so the user sees ZERO unwanted zoom jump!
                                 if (wasAiActive && currentHwZoomRef.floatValue > 1.01f) {
                                     isZoomingOutAfterAi = true
                                 } else if (hwZoomed && !wasAiActive) {
-                                    val ctrl = hwCam?.cameraControl
-                                    val startZ = appliedHwZoom.coerceAtLeast(1.0f)
-                                    if (ctrl != null && startZ > 1.01f) {
-                                        aiScope.launch {
-                                            val durNs = 360_000_000L
-                                            val sNs = withFrameNanos { it }
-                                            while (true) {
-                                                val nNs = withFrameNanos { it }
-                                                val t = ((nNs - sNs).toFloat() / durNs.toFloat()).coerceIn(0f, 1f)
-                                                val inv = 1f - t
-                                                val eased = 1f - inv * inv * inv * inv
-                                                runCatching { ctrl.setZoomRatio((startZ + (1.0f - startZ) * eased).coerceAtLeast(1.0f)) }
-                                                if (t >= 1f) break
-                                            }
-                                            runCatching { ctrl.setZoomRatio(1.0f) }
-                                        }
-                                    } else {
-                                        runCatching { ctrl?.setZoomRatio(1.0f) }
+                                    runCatching { hwCam?.cameraControl?.setZoomRatio(1.0f) }
+                                    aiScope.launch {
+                                        kotlinx.coroutines.delay(110L)
+                                        manualZoomFreezeCover = null
                                     }
+                                } else {
+                                    manualZoomFreezeCover = null
                                 }
                                 viewModel.processAndSavePhoto(
                                     context = context,
@@ -3951,23 +3966,35 @@ fun CameraActiveScreen(
                                 if (hwZoomed) {
                                     runCatching { hwCam?.cameraControl?.setZoomRatio(1.0f) }
                                 }
+                                manualZoomFreezeCover = null
                                 Log.e("CameraActiveScreen", "Capture failed", exc)
                                 viewModel.endCapture()
                             }
                         )
                     }
 
+                    val isAiShotNow = aiFramingState.stage == AiFlowStage.LOCKED ||
+                        aiFramingState.stage == AiFlowStage.ALIGN_CAMERA ||
+                        aiFramingState.showBoxOverlay
                     if (useHardwareZoom) {
                         // Engage true hardware in-sensor zoom + multi-frame ISP HDR right at shutter press
                         // so 2x-5x shots capture FULL 12MP (4000x3000) hardware detail instead of a tiny 1MP crop!
+                        // For manual ZoomBox shots, freeze the live 1.0x preview underneath the white ZoomBox
+                        // so the viewfinder NEVER visibly zooms in/out while hardware capture runs silently.
                         aiScope.launch {
+                            if (!isAiShotNow) {
+                                manualZoomFreezeCover = runCatching {
+                                    snapshotProviderRef.value?.invoke()?.asImageBitmap()
+                                }.getOrNull()
+                                if (manualZoomFreezeCover != null) {
+                                    withFrameNanos { }
+                                }
+                            }
                             val zoomedOk = runCatching {
                                 hwCam?.cameraControl?.setZoomRatio(appliedHwZoom)
                                 true
                             }.getOrDefault(false)
                             if (zoomedOk) {
-                                // Optical telephoto lens handoff needs slightly longer AF/AE settle (~240ms)
-                                // than in-sensor 2x crop (~160ms).
                                 kotlinx.coroutines.delay(if (engagesOpticalTele) 240L else 160L)
                             }
                             fireCapture(zoomedOk)

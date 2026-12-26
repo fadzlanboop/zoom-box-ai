@@ -1098,29 +1098,42 @@ fun AiViewfinderOverlay(
         while (dyaw < -180f) dyaw += 360f
         val dpitch = (predPitch - basePitch).coerceIn(-65f, 65f)
 
-        // True 1:1 spherical real-lens FOV angular mapping for BOTH Portrait & Landscape:
-        // Portrait (0°/180°): HFOV ~56°, VFOV ~72° | Landscape (+90°/-90°): HFOV ~72°, VFOV ~56°.
-        // Turning RIGHT (dyaw > 0) moves the world-locked object LEFT on screen (boxUserX decreases).
-        // Tilting UP (dpitch > 0) moves the world-locked object DOWN on screen (boxUserY increases).
+        // Exact Pinhole Perspective Projection (tan(theta)) calibrated for real 23mm 3:4 Samsung/Android lens:
+        // Portrait (0°/180°): HFOV ~60°, VFOV ~75° | Landscape (+90°/-90°): HFOV ~75°, VFOV ~60°.
+        // Eliminates linear-approximation drift near frame edges so off-center objects stay pinned 1:1!
         val alignBaseZoom = if (result.sourceMode == "YourFrame") result.previousZoom.coerceIn(1.0f, 5.0f) else 1.0f
-        val hFovDeg = ((if (isLandscape) 72f else 56f) / alignBaseZoom).coerceIn(10f, 92f)
-        val vFovDeg = ((if (isLandscape) 56f else 72f) / alignBaseZoom).coerceIn(10f, 92f)
+        val hFovDeg = ((if (isLandscape) 75f else 60f) / alignBaseZoom).coerceIn(10f, 94f)
+        val vFovDeg = ((if (isLandscape) 60f else 75f) / alignBaseZoom).coerceIn(10f, 94f)
         val avgPitchRad = Math.toRadians(((basePitch + predPitch) * 0.5f).coerceIn(-70f, 70f).toDouble())
         val effectiveDyaw = dyaw * cos(avgPitchRad).toFloat().coerceAtLeast(0.30f)
 
-        // Master 120fps Game Gyro prediction (anchorYaw/Pitch is NEVER reset!)
-        val gyroBoxUserX = (subUserX0 - effectiveDyaw / hFovDeg).coerceIn(-0.62f, 0.62f)
-        val gyroBoxUserY = (subUserY0 + dpitch / vFovDeg).coerceIn(-0.62f, 0.62f)
+        val tanHalfH = kotlin.math.tan(Math.toRadians((hFovDeg * 0.5f).toDouble()))
+        val tanHalfV = kotlin.math.tan(Math.toRadians((vFovDeg * 0.5f).toDouble()))
+        val subAngleX = kotlin.math.atan(subUserX0.toDouble() * 2.0 * tanHalfH)
+        val subAngleY = kotlin.math.atan(-subUserY0.toDouble() * 2.0 * tanHalfV)
+        val curAngleX = (subAngleX - Math.toRadians(effectiveDyaw.toDouble())).coerceIn(-1.25, 1.25)
+        val curAngleY = (subAngleY - Math.toRadians(dpitch.toDouble())).coerceIn(-1.25, 1.25)
 
-        // Complementary Passive Visual Residual Fusion (for linear sidestep / moving subjects):
-        // Strictly Kalman-gated (innovation <= 0.14f AND 3 consecutive frames) and bounded to ±0.24f
-        // so reflections/transparent objects are rejected while real walking/subject motion glides smoothly.
+        // Master 120fps Game Gyro pinhole projection (anchorYaw/Pitch is NEVER reset!)
+        val gyroBoxUserX = (kotlin.math.tan(curAngleX) / (2.0 * tanHalfH)).toFloat().coerceIn(-0.62f, 0.62f)
+        val gyroBoxUserY = (-kotlin.math.tan(curAngleY) / (2.0 * tanHalfV)).toFloat().coerceIn(-0.62f, 0.62f)
+
+        // Velocity-Gated Zero-Lag Complementary Visual Residual Fusion:
+        // ONLY accepts visual updates when hand rotation is nearly steady (< 8°/s), preventing
+        // 90ms-delayed visual frames from injecting backward lag ("menjauh-menjauh") during panning/tilting!
         val visResidualState = remember(aiState.stage, result.selectedSubjectIndex, result.selectedAngleIndex, snapDeg) {
             floatArrayOf(0f, 0f, 0f, -1f, -1f) // [resX, resY, confirmStreak, lastSeenTx, lastSeenTy]
         }
+        val angularSpeedDegPerSec = hypot(levelState.yawRateDegPerSec, levelState.pitchRateDegPerSec)
+        if (angularSpeedDegPerSec > 10f) {
+            // While actively panning/tilting, gently bleed any stale visual residual back toward pure gyro
+            visResidualState[0] *= 0.94f
+            visResidualState[1] *= 0.94f
+            visResidualState[2] = 0f
+        }
         val tx = aiState.trackedCenterX
         val ty = aiState.trackedCenterY
-        if (!isOpenScenicBox && tx != null && ty != null &&
+        if (!isOpenScenicBox && angularSpeedDegPerSec <= 8.0f && tx != null && ty != null &&
             (abs(tx - visResidualState[3]) > 0.0005f || abs(ty - visResidualState[4]) > 0.0005f)
         ) {
             visResidualState[3] = tx
@@ -1129,14 +1142,14 @@ fun AiViewfinderOverlay(
             val innovX = visUserX - (gyroBoxUserX + visResidualState[0])
             val innovY = visUserY - (gyroBoxUserY + visResidualState[1])
             val innovDist = hypot(innovX, innovY)
-            if (innovDist <= 0.14f) {
+            if (innovDist <= 0.085f) {
                 visResidualState[2] = (visResidualState[2] + 1f).coerceAtMost(10f)
                 if (visResidualState[2] >= 3f) {
-                    visResidualState[0] = (visResidualState[0] + innovX * 0.14f).coerceIn(-0.24f, 0.24f)
-                    visResidualState[1] = (visResidualState[1] + innovY * 0.14f).coerceIn(-0.24f, 0.24f)
+                    visResidualState[0] = (visResidualState[0] + innovX * 0.12f).coerceIn(-0.09f, 0.09f)
+                    visResidualState[1] = (visResidualState[1] + innovY * 0.12f).coerceIn(-0.09f, 0.09f)
                 }
             } else {
-                // Outlier (reflection/floor false match): reject completely and reset streak!
+                // Outlier (reflection/neighboring edge false match): reject completely and reset streak!
                 visResidualState[2] = 0f
             }
         }
@@ -1795,12 +1808,12 @@ fun AiViewfinderOverlay(
             // Silky critically-damped spring (high stiffness + 0.94 damping = 60/120fps buttery glide, zero bounce)
             val animBoxXState = animateFloatAsState(
                 targetValue = boxScreenX,
-                animationSpec = spring(stiffness = 280f, dampingRatio = 0.94f),
+                animationSpec = spring(stiffness = 520f, dampingRatio = 0.96f),
                 label = "align_box_x"
             )
             val animBoxYState = animateFloatAsState(
                 targetValue = boxScreenY,
-                animationSpec = spring(stiffness = 280f, dampingRatio = 0.94f),
+                animationSpec = spring(stiffness = 520f, dampingRatio = 0.96f),
                 label = "align_box_y"
             )
             // Dynamically size the yellow frame to fit the actual detected subject box snugly
