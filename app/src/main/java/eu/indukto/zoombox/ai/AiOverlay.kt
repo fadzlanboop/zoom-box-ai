@@ -1060,6 +1060,7 @@ fun AiViewfinderOverlay(
     var isPrimaryOffScreen = false
     var primaryRawEdgeX = 0.5f
     var primaryRawEdgeY = 0.5f
+    var primaryCrosshairInsideBox = false
     var secCrosshairInsideBox = false
     if (aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null) {
         val subBox = result.activeAngle.box
@@ -1213,6 +1214,9 @@ fun AiViewfinderOverlay(
         userAlignX = (boxUserX - desiredUserX).coerceIn(-0.92f, 0.92f)
         userAlignY = (boxUserY - desiredUserY).coerceIn(-0.92f, 0.92f)
         alignDist = hypot(userAlignX, userAlignY)
+        val primaryHalfW = subBox.width.coerceIn(0.14f, 0.42f) * 0.46f
+        val primaryHalfH = subBox.height.coerceIn(0.16f, 0.46f) * 0.46f
+        primaryCrosshairInsideBox = abs(userAlignX) <= primaryHalfW && abs(userAlignY) <= primaryHalfH
 
         val (rawBoxDx, rawBoxDy) = fromUserUpright(boxUserX, boxUserY)
         primaryRawEdgeX = 0.5f + rawBoxDx
@@ -1268,8 +1272,10 @@ fun AiViewfinderOverlay(
     // Zoom-aware precision lock tolerance in true 1:1 screen coordinates:
     // Tight enough to never lock while off-target, smooth enough to lock cleanly when dead-on.
     val activeZoomForLock = (result?.suggestedZoom ?: 1.5f).coerceIn(1.15f, 3.2f)
-    val lockTolerance = (0.062f / activeZoomForLock).coerceIn(0.032f, 0.052f)
-    val isInsideTarget = aiState.stage == AiFlowStage.ALIGN_CAMERA && !isPrimaryOffScreen && alignDist <= lockTolerance
+    val lockTolerance = (0.075f / activeZoomForLock).coerceIn(0.038f, 0.064f)
+    val isInsideTarget = aiState.stage == AiFlowStage.ALIGN_CAMERA &&
+        !isPrimaryOffScreen &&
+        (alignDist <= lockTolerance || primaryCrosshairInsideBox)
     // Cyan Box #2 is strictly tap-to-switch (v5.0.3): NEVER auto-lock or hijack when '+' passes over it!
     val isInsideSecondary = false
     var hasLockedThisStage by remember(aiState.stage, result) { mutableStateOf(false) }
@@ -2208,17 +2214,15 @@ fun AiViewfinderOverlay(
                         val secHFrac = secRaw.height.coerceIn(0.13f, 0.33f)
                         val secCxFrac = animSecXState.value.coerceIn(secWFrac * 0.5f + 0.02f, 1f - secWFrac * 0.5f - 0.02f)
                         val secCyFrac = animSecYState.value.coerceIn(secHFrac * 0.5f + 0.10f, 1f - secHFrac * 0.5f - 0.06f)
-                        // Center-core tap hitbox (60% inner area, excluding outer borders)
-                        val secTapWFrac = (secWFrac * 0.60f).coerceAtLeast(0.08f)
-                        val secTapHFrac = (secHFrac * 0.60f).coerceAtLeast(0.08f)
+                        // Full-frame tap hitbox matching exact Cyan frame borders
                         Box(
                             modifier = Modifier
                                 .offset(
-                                    x = containerW * (secCxFrac - secTapWFrac * 0.5f),
-                                    y = containerH * (secCyFrac - secTapHFrac * 0.5f)
+                                    x = containerW * (secCxFrac - secWFrac * 0.5f),
+                                    y = containerH * (secCyFrac - secHFrac * 0.5f)
                                 )
-                                .width(containerW * secTapWFrac)
-                                .height(containerH * secTapHFrac)
+                                .width(containerW * secWFrac)
+                                .height(containerH * secHFrac)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
@@ -2232,17 +2236,15 @@ fun AiViewfinderOverlay(
                     val pHFrac = boxHFrac.coerceIn(0.16f, 0.46f)
                     val pCxFrac = animBoxXState.value.coerceIn(pWFrac * 0.5f + 0.02f, 1f - pWFrac * 0.5f - 0.02f)
                     val pCyFrac = animBoxYState.value.coerceIn(pHFrac * 0.5f + 0.10f, 1f - pHFrac * 0.5f - 0.06f)
-                    // Center-core tap hitbox (60% inner area, excluding outer borders)
-                    val pTapWFrac = (pWFrac * 0.60f).coerceAtLeast(0.09f)
-                    val pTapHFrac = (pHFrac * 0.60f).coerceAtLeast(0.09f)
+                    // Full-frame tap hitbox matching exact Yellow frame borders (on top of Cyan)
                     Box(
                         modifier = Modifier
                             .offset(
-                                x = containerW * (pCxFrac - pTapWFrac * 0.5f),
-                                y = containerH * (pCyFrac - pTapHFrac * 0.5f)
+                                x = containerW * (pCxFrac - pWFrac * 0.5f),
+                                y = containerH * (pCyFrac - pHFrac * 0.5f)
                             )
-                            .width(containerW * pTapWFrac)
-                            .height(containerH * pTapHFrac)
+                            .width(containerW * pWFrac)
+                            .height(containerH * pHFrac)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
