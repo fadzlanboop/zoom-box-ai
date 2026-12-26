@@ -166,6 +166,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -3070,6 +3072,16 @@ fun CameraActiveScreen(
             }
         }
 
+        // Freeze-frame cover for manual ZoomBox hardware-zoom capture (hoisted above hazeSource
+        // so both the viewfinder Box and the shutter button handler share the same state).
+        var manualZoomFreezeCover by remember { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(manualZoomFreezeCover) {
+            if (manualZoomFreezeCover != null) {
+                kotlinx.coroutines.delay(2200L)
+                manualZoomFreezeCover = null
+            }
+        }
+
         // Haze blur source: everything the floating bubble floats over
         // (background + live preview + dim/grid chrome + toast). This must
         // stay a SIBLING of the bubble — never an ancestor of it — per the
@@ -3089,18 +3101,6 @@ fun CameraActiveScreen(
                 .height(vfHeight)
                 .clip(RoundedCornerShape(16.dp))
         ) {
-        // Freeze-frame cover for manual ZoomBox hardware-zoom capture: hides the brief
-        // 1.0x -> 2x/5x -> 1.0x hardware sensor zoom window so the live 1.0x viewfinder + white
-        // ZoomBox frame NEVER visibly jumps/zooms when pressing shutter, while still capturing
-        // full 12MP hardware in-sensor zoomed detail!
-        var manualZoomFreezeCover by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-        LaunchedEffect(manualZoomFreezeCover) {
-            if (manualZoomFreezeCover != null) {
-                kotlinx.coroutines.delay(2200L)
-                manualZoomFreezeCover = null
-            }
-        }
-
         // Live Ambient Auto-Filter Engine: automatically adapts film LUT to live lighting
         // (golden hour, low-light moody, backlit sunlit spill, cool daylight, lush foliage)
         // with 2-reading hysteresis so the preview smoothly crossfades without flickering.
@@ -3983,11 +3983,10 @@ fun CameraActiveScreen(
                         // so the viewfinder NEVER visibly zooms in/out while hardware capture runs silently.
                         aiScope.launch {
                             if (!isAiShotNow) {
-                                manualZoomFreezeCover = runCatching {
-                                    snapshotProviderRef.value?.invoke()?.asImageBitmap()
-                                }.getOrNull()
+                                val bmpSnapshot = runCatching { snapshotProviderRef.value?.invoke() }.getOrNull()
+                                manualZoomFreezeCover = bmpSnapshot?.asImageBitmap()
                                 if (manualZoomFreezeCover != null) {
-                                    withFrameNanos { }
+                                    withFrameNanos { _: Long -> }
                                 }
                             }
                             val zoomedOk = runCatching {

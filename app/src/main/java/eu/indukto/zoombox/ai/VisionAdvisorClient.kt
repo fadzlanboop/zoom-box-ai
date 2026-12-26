@@ -1025,7 +1025,7 @@ object VisionAdvisorClient {
      * golden/blue hour color cast, backlight/doorway contrast, lush greenery, or moody low light.
      */
     fun analyzeAndRecommendLiveLook(bitmap: Bitmap): Pair<String, String> {
-        val lighting = analyzeLighting(bitmap)
+        val lighting = analyzeLightingAndGaps(bitmap)
         val w = bitmap.width.coerceAtLeast(1)
         val h = bitmap.height.coerceAtLeast(1)
         val stepX = (w / 16).coerceAtLeast(1)
