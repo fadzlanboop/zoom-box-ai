@@ -2296,6 +2296,8 @@ private fun LiveViewfinderPreview(
 ) {
     val exposure by viewModel.exposure.collectAsState()
     val hardwareProfile by viewModel.hardwareProfile.collectAsState()
+    val preview60FpsEnabled by viewModel.preview60FpsEnabled.collectAsState()
+    val hardwareHqIspEnabled by viewModel.hardwareHqIspEnabled.collectAsState()
     val temperature by viewModel.temperature.collectAsState()
     val tint by viewModel.tint.collectAsState()
 
@@ -2456,7 +2458,9 @@ private fun LiveViewfinderPreview(
         onLensCatalogReady = { result -> viewModel.setLensCatalogResult(result) },
         onCameraReady = onCameraReady,
         preferLogicalForOpticalZoom = hardwareProfile.preferLogicalMultiCamOpticalZoom,
-        allowHighQualityStillIsp = hardwareProfile.supportsHighQualityStillIsp
+        allowHighQualityStillIsp = hardwareHqIspEnabled && hardwareProfile.supportsHighQualityStillIsp,
+        prefer60FpsPreview = preview60FpsEnabled,
+        maxOptimalCapturePixels = hardwareProfile.maxOptimalCapturePixels
     )
 }
 
@@ -4086,15 +4090,19 @@ fun CameraActiveScreen(
         }
 
         // ── Framed-Style Serene Minimalist Bottom Deck ─────────────────────────────
+        // Anchors directly below the viewfinder so tall 20:9 screens never show an awkward empty black void,
+        // keeping the hint text close to the viewfinder and lifting controls into the natural thumb zone.
+        val deckSpaceBelowVf = (totalHeight - (vfTop + vfHeight)).coerceAtLeast(190.dp)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .height(deckSpaceBelowVf)
                 .background(Color.Black)
                 .navigationBarsPadding()
-                .padding(top = 8.dp, bottom = 20.dp),
+                .padding(top = 12.dp, bottom = 26.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.SpaceEvenly
         ) {
             // Optional Pose Selector Strip (only visible when user taps Pose icon)
             if (aiFramingState.showPoseStrip) {

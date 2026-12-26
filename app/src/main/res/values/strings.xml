@@ -276,4 +276,10 @@
     <string name="ai_hdr_label">AI HDR &amp; Super-Res (4×)</string>
     <string name="ai_hdr_subtitle">Upscale zoomed crops up to 4× with HDR shadow recovery and sharp detail</string>
     <string name="hardware_profile_prefix">Auto-Hardware:</string>
+    <string name="mirror_front_label">Mirror Front Camera (Selfie)</string>
+    <string name="mirror_front_subtitle">Save selfies mirrored like the live preview (default ON for all devices)</string>
+    <string name="hardware_hq_isp_label">Hardware ISP High Quality</string>
+    <string name="hardware_hq_isp_subtitle">Use sensor-level sharpening &amp; optical corrections automatically (turn off if your device lags)</string>
+    <string name="preview_60fps_label">60fps Viewfinder (Experimental)</string>
+    <string name="preview_60fps_subtitle">Keep OFF (30fps) so all phones capture full 12MP+ photos; some Samsung/MTK devices drop photo resolution at 60fps</string>
 </resources>

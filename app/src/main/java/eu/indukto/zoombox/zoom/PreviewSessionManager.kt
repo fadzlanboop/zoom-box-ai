@@ -262,7 +262,9 @@ class PreviewSessionManager(
         flashMode: Int = 0,
         extension: CaptureExtension = CaptureExtension.NONE,
         preferLogicalForOpticalZoom: Boolean = false,
-        allowHighQualityStillIsp: Boolean = true
+        allowHighQualityStillIsp: Boolean = true,
+        prefer60FpsPreview: Boolean = false,
+        maxOptimalCapturePixels: Long = 16_500_000L
     ): BindResult? {
         val rotation = context.displayRotation
 
@@ -298,7 +300,7 @@ class PreviewSessionManager(
                     camera2Ext.setPhysicalCameraId(physicalCameraId)
                 }
                 if (extension == CaptureExtension.NONE) {
-                    applyQualityKeys(this, characteristics)
+                    applyQualityKeys(this, characteristics, prefer60FpsPreview)
                 }
             }
             .build()
@@ -307,12 +309,7 @@ class PreviewSessionManager(
         val newImageCapture = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .setJpegQuality(100)
-            .setResolutionSelector(
-                ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
-                    .build()
-            )
+            .setResolutionSelector(buildStillResolutionSelector(maxOptimalCapturePixels))
             .setTargetRotation(rotation)
             .apply {
                 if (usePhysicalLens) {
@@ -552,9 +549,36 @@ class PreviewSessionManager(
      * corresponding AVAILABLE_*_MODES characteristic so unsupported devices
      * are left untouched (no-op).
      */
+    /**
+     * Builds a ResolutionSelector for full-resolution still captures (e.g. 4000x3000 = 12MP
+     * on Galaxy A56 5G / Pixel / Motorola / Xiaomi) instead of letting CameraX fall back to
+     * capture-rate-limited 1440x1080 preview-sized JPEGs.
+     *
+     * Prefers the highest 4:3 sensor resolution up to 16.5MP (fast Quad-Bayer 12MP-16MP
+     * native output with zero OOM and full ISP HDR), falling back cleanly to larger sizes
+     * only if a sensor has no <=16.5MP 4:3 output.
+     */
+    private fun buildStillResolutionSelector(maxOptimalPixels: Long = 16_500_000L): ResolutionSelector {
+        return ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+            .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+            .setResolutionFilter { supportedSizes, _ ->
+                val sortedDesc = supportedSizes.sortedByDescending { it.width.toLong() * it.height.toLong() }
+                val optimal = sortedDesc.filter { it.width.toLong() * it.height.toLong() <= maxOptimalPixels }
+                if (optimal.isNotEmpty()) {
+                    optimal + sortedDesc.filter { it.width.toLong() * it.height.toLong() > maxOptimalPixels }
+                } else {
+                    sortedDesc
+                }
+            }
+            .build()
+    }
+
     private fun applyQualityKeys(
         builder: Preview.Builder,
-        characteristics: CameraCharacteristics?
+        characteristics: CameraCharacteristics?,
+        prefer60FpsPreview: Boolean = false
     ) {
         if (characteristics == null) return
         val extender = Camera2Interop.Extender(builder)
@@ -563,7 +587,7 @@ class PreviewSessionManager(
         applyHotPixelMode(extender, characteristics)
         applyOisMode(extender, characteristics)
         applyDistortionCorrection(extender, characteristics)
-        applyTargetFrameRate(builder, characteristics)
+        applyTargetFrameRate(builder, characteristics, prefer60FpsPreview)
     }
 
     /**
@@ -607,7 +631,8 @@ class PreviewSessionManager(
      */
     private fun applyTargetFrameRate(
         builder: Preview.Builder,
-        characteristics: CameraCharacteristics?
+        characteristics: CameraCharacteristics?,
+        prefer60FpsPreview: Boolean = false
     ) {
         val ranges = characteristics?.get(
             CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return
@@ -615,8 +640,13 @@ class PreviewSessionManager(
         // variable low-light-safe range (e.g. [15..30, 60] or [15..30, 30]) instead
         // of forcing fixed [60, 60] which causes blackscreens/frame-drops in dim rooms
         // or on MediaTek/OEM HALs that only advertise variable ranges.
+        // Cap preview AE target FPS at <=30fps in Photo Mode.
+        // Requesting 60fps on Samsung Exynos / One UI and many Camera2 HALs forces
+        // high-speed sensor binning and makes CameraX drop ImageCapture JPEG from
+        // full 12MP (4000x3000) down to 1.55MP (1440x1080).
+        val maxUpperFps = if (prefer60FpsPreview) 60 else 30
         val preferred = ranges
-            .filter { it.upper <= 60 && it.lower <= 30 }
+            .filter { it.upper <= maxUpperFps && it.lower <= 30 }
             .maxByOrNull { it.upper * 100 + (30 - kotlin.math.abs(it.lower - 15)) }
         if (preferred != null) {
             builder.setTargetFrameRate(preferred)
@@ -817,30 +847,28 @@ class PreviewSessionManager(
         cameraProvider: ProcessCameraProvider,
         surfaceProvider: Preview.SurfaceProvider,
         isFrontCamera: Boolean,
-        flashMode: Int = 0
+        flashMode: Int = 0,
+        prefer60FpsPreview: Boolean = false,
+        maxOptimalCapturePixels: Long = 16_500_000L,
+        allowHighQualityStillIsp: Boolean = true
     ): BindResult? {
         val rotation = context.displayRotation
 
         val preview = Preview.Builder()
-            .apply { applyTargetFrameRate(this, defaultCameraCharacteristics(isFrontCamera)) }
+            .apply { applyTargetFrameRate(this, defaultCameraCharacteristics(isFrontCamera), prefer60FpsPreview) }
             .build()
             .apply { setSurfaceProvider(surfaceProvider) }
 
         val updatedImageCapture = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .setJpegQuality(100)
-            .setResolutionSelector(
-                ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
-                    .build()
-            )
+            .setResolutionSelector(buildStillResolutionSelector(maxOptimalCapturePixels))
             .setTargetRotation(rotation)
             .apply {
                 applyStillCaptureQualityKeys(
                     this,
                     defaultCameraCharacteristics(isFrontCamera),
-                    allowHighQualityStillIsp = !isFrontCamera
+                    allowHighQualityStillIsp = allowHighQualityStillIsp && !isFrontCamera
                 )
                 // The front camera has no LED. The screen flash lights the
                 // selfie, and FLASH_MODE_ON on a flash-less camera can fail

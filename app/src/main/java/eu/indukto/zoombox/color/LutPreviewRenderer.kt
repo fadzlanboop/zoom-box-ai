@@ -612,7 +612,7 @@ class LutPreviewRenderer(
 
         val crop = computeFillCenterCrop()
         GLES20.glUniform4f(copyUTexCropLoc, crop[0], crop[1], crop[2], crop[3])
-        drawQuad(copyAPositionLoc, copyATexCoordLoc, quadTexCoordBuf(flipH))
+        drawQuad(copyAPositionLoc, copyATexCoordLoc, quadTexCoordBuf(shouldApplyExtraFlipH()))
     }
 
     /** Runs the existing effect shader over the copied 2D frame and presents it. */
@@ -765,7 +765,22 @@ class LutPreviewRenderer(
         GLES20.glUniformMatrix4fv(copyUStMatrixLoc, 1, false, stMatrix, 0)
         val crop = computeFillCenterCrop()
         GLES20.glUniform4f(copyUTexCropLoc, crop[0], crop[1], crop[2], crop[3])
-        drawQuad(copyAPositionLoc, copyATexCoordLoc, quadTexCoordBuf(flipH))
+        drawQuad(copyAPositionLoc, copyATexCoordLoc, quadTexCoordBuf(shouldApplyExtraFlipH()))
+    }
+
+    /**
+     * Prevents front-camera double-mirroring: Android Camera2/CameraX SurfaceTexture's
+     * [stMatrix] ALREADY includes a horizontal mirror on front-facing cameras
+     * (upper-left 2x2 determinant > 0, invariant across 0/90/180/270° rotations).
+     * Applying an extra UV flip on top cancelled the mirror out and showed an un-mirrored
+     * selfie preview. Only apply the shader flip if [flipH] is requested AND [stMatrix]
+     * is not already mirrored.
+     */
+    private fun shouldApplyExtraFlipH(): Boolean {
+        if (!flipH) return false
+        val det2x2 = stMatrix[0] * stMatrix[5] - stMatrix[1] * stMatrix[4]
+        val stAlreadyMirrored = det2x2 > 0f
+        return !stAlreadyMirrored
     }
 
     private fun drawQuad(positionLoc: Int, texCoordLoc: Int, texCoords: FloatBuffer) {

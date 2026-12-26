@@ -130,6 +130,9 @@ class UserPreferencesRepository(
         private val FAVORITE_PHOTOS = stringSetPreferencesKey("favorite_photos")
         private val DEFAULTS_V342_APPLIED = booleanPreferencesKey("defaults_v342_applied")
         private val AI_HDR_ENABLED = booleanPreferencesKey("ai_hdr_enabled")
+        private val MIRROR_FRONT_CAMERA = booleanPreferencesKey("mirror_front_camera")
+        private val PREVIEW_60FPS_ENABLED = booleanPreferencesKey("preview_60fps_enabled")
+        private val HARDWARE_HQ_ISP_ENABLED = booleanPreferencesKey("hardware_hq_isp_enabled")
     }
 
     data class Settings(
@@ -145,6 +148,9 @@ class UserPreferencesRepository(
         val selfTimerMode: Int = 0,
         val doubleExposureActive: Boolean = false,
         val aiHdrEnabled: Boolean = true,
+        val mirrorFrontCamera: Boolean = true,
+        val preview60FpsEnabled: Boolean = false,
+        val hardwareHqIspEnabled: Boolean = true,
         val isFrontCamera: Boolean = false,
         val activeExtension: CaptureExtension = CaptureExtension.NONE,
         val selectedLensRole: LensRole = LensRole.PRIMARY,
@@ -169,6 +175,9 @@ class UserPreferencesRepository(
             selfTimerMode = prefs[SELF_TIMER_MODE] ?: 0,
             doubleExposureActive = prefs[DOUBLE_EXPOSURE] ?: false,
             aiHdrEnabled = prefs[AI_HDR_ENABLED] ?: true,
+            mirrorFrontCamera = prefs[MIRROR_FRONT_CAMERA] ?: true,
+            preview60FpsEnabled = prefs[PREVIEW_60FPS_ENABLED] ?: false,
+            hardwareHqIspEnabled = prefs[HARDWARE_HQ_ISP_ENABLED] ?: true,
             isFrontCamera = prefs[IS_FRONT_CAMERA] ?: false,
             activeExtension = prefs[ACTIVE_EXTENSION]?.let { name ->
                 try { CaptureExtension.valueOf(name) } catch (_: Exception) { CaptureExtension.NONE }
@@ -287,6 +296,18 @@ class UserPreferencesRepository(
 
     suspend fun saveAiHdrEnabled(enabled: Boolean) {
         dataStore.edit { it[AI_HDR_ENABLED] = enabled }
+    }
+
+    suspend fun saveMirrorFrontCamera(enabled: Boolean) {
+        dataStore.edit { it[MIRROR_FRONT_CAMERA] = enabled }
+    }
+
+    suspend fun savePreview60FpsEnabled(enabled: Boolean) {
+        dataStore.edit { it[PREVIEW_60FPS_ENABLED] = enabled }
+    }
+
+    suspend fun saveHardwareHqIspEnabled(enabled: Boolean) {
+        dataStore.edit { it[HARDWARE_HQ_ISP_ENABLED] = enabled }
     }
 
     suspend fun saveFavoritePhotoNames(names: Set<String>) {

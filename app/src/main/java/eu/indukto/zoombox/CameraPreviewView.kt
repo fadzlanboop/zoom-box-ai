@@ -249,7 +249,9 @@ fun CameraPreviewView(
     onSnapshotProviderReady: ((() -> Bitmap?) -> Unit)? = null,
     onCameraReady: ((Camera?) -> Unit)? = null,
     preferLogicalForOpticalZoom: Boolean = false,
-    allowHighQualityStillIsp: Boolean = true
+    allowHighQualityStillIsp: Boolean = true,
+    prefer60FpsPreview: Boolean = false,
+    maxOptimalCapturePixels: Long = 16_500_000L
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -359,6 +361,19 @@ fun CameraPreviewView(
                     .setResolutionStrategy(
                         androidx.camera.core.resolutionselector.ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY
                     )
+                    .setAllowedResolutionMode(
+                        androidx.camera.core.resolutionselector.ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE
+                    )
+                    .setResolutionFilter { supportedSizes, _ ->
+                        val maxOptimalPixels = 16_500_000L
+                        val sortedDesc = supportedSizes.sortedByDescending { it.width.toLong() * it.height.toLong() }
+                        val optimal = sortedDesc.filter { it.width.toLong() * it.height.toLong() <= maxOptimalPixels }
+                        if (optimal.isNotEmpty()) {
+                            optimal + sortedDesc.filter { it.width.toLong() * it.height.toLong() > maxOptimalPixels }
+                        } else {
+                            sortedDesc
+                        }
+                    }
                     .build()
             )
             .setTargetRotation(context.displayRotation)
@@ -550,6 +565,8 @@ fun CameraPreviewView(
         catalogHolder.value,
         preferLogicalForOpticalZoom,
         allowHighQualityStillIsp,
+        prefer60FpsPreview,
+        maxOptimalCapturePixels,
         resumeRebindTick,
         glRecoveryTick.value
     ) {
@@ -590,7 +607,10 @@ fun CameraPreviewView(
                     cameraProvider = cp,
                     surfaceProvider = activeSurfaceProvider,
                     isFrontCamera = true,
-                    flashMode = flashMode
+                    flashMode = flashMode,
+                    prefer60FpsPreview = prefer60FpsPreview,
+                    maxOptimalCapturePixels = maxOptimalCapturePixels,
+                    allowHighQualityStillIsp = allowHighQualityStillIsp
                 )
                 camera = bound?.camera
                 // Keep the capture the manager bound: the shutter calls
@@ -613,7 +633,9 @@ fun CameraPreviewView(
                         flashMode = flashMode,
                         extension = activeExtension,
                         preferLogicalForOpticalZoom = preferLogicalForOpticalZoom && selectedLensRole == LensRole.PRIMARY,
-                        allowHighQualityStillIsp = allowHighQualityStillIsp
+                        allowHighQualityStillIsp = allowHighQualityStillIsp,
+                        prefer60FpsPreview = prefer60FpsPreview,
+                        maxOptimalCapturePixels = maxOptimalCapturePixels
                     )
                 } else null
 
@@ -627,7 +649,10 @@ fun CameraPreviewView(
                         cameraProvider = cp,
                         surfaceProvider = activeSurfaceProvider,
                         isFrontCamera = false,
-                        flashMode = flashMode
+                        flashMode = flashMode,
+                        prefer60FpsPreview = prefer60FpsPreview,
+                        maxOptimalCapturePixels = maxOptimalCapturePixels,
+                        allowHighQualityStillIsp = allowHighQualityStillIsp
                     )
                     camera = fallback?.camera
                     if (fallback != null) activeImageCapture = fallback.imageCapture

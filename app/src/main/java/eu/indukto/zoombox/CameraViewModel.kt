@@ -406,12 +406,40 @@ class CameraViewModel @JvmOverloads constructor(
     private val _aiHdrEnabled = MutableStateFlow(true)
     val aiHdrEnabled: StateFlow<Boolean> = _aiHdrEnabled.asStateFlow()
 
+    // Universal cross-device camera defaults (all manually overridable in Settings):
+    // 1. Selfie mirror ON by default (natural mirror look on every phone)
+    // 2. Preview 60fps OFF by default (30fps Photo Mode guarantees full 12MP+ capture on Exynos/SD/MTK/Unisoc)
+    // 3. Hardware HQ ISP ON by default (auto-gated by sensor capability, toggleable off for exotic HALs)
+    private val _mirrorFrontCamera = MutableStateFlow(true)
+    val mirrorFrontCamera: StateFlow<Boolean> = _mirrorFrontCamera.asStateFlow()
+
+    private val _preview60FpsEnabled = MutableStateFlow(false)
+    val preview60FpsEnabled: StateFlow<Boolean> = _preview60FpsEnabled.asStateFlow()
+
+    private val _hardwareHqIspEnabled = MutableStateFlow(true)
+    val hardwareHqIspEnabled: StateFlow<Boolean> = _hardwareHqIspEnabled.asStateFlow()
+
     private val _hardwareProfile = MutableStateFlow(DeviceHardwareProfile.DEFAULT)
     val hardwareProfile: StateFlow<DeviceHardwareProfile> = _hardwareProfile.asStateFlow()
 
     fun setAiHdrEnabled(enabled: Boolean) {
         _aiHdrEnabled.value = enabled
         viewModelScope.launch { prefsRepo.saveAiHdrEnabled(enabled) }
+    }
+
+    fun setMirrorFrontCamera(enabled: Boolean) {
+        _mirrorFrontCamera.value = enabled
+        viewModelScope.launch { prefsRepo.saveMirrorFrontCamera(enabled) }
+    }
+
+    fun setPreview60FpsEnabled(enabled: Boolean) {
+        _preview60FpsEnabled.value = enabled
+        viewModelScope.launch { prefsRepo.savePreview60FpsEnabled(enabled) }
+    }
+
+    fun setHardwareHqIspEnabled(enabled: Boolean) {
+        _hardwareHqIspEnabled.value = enabled
+        viewModelScope.launch { prefsRepo.saveHardwareHqIspEnabled(enabled) }
     }
     val doubleExposureActive: StateFlow<Boolean> = _doubleExposureActive.asStateFlow()
 
@@ -481,6 +509,9 @@ class CameraViewModel @JvmOverloads constructor(
                     _selfTimerMode.value = saved.selfTimerMode
                     _doubleExposureActive.value = saved.doubleExposureActive
                     _aiHdrEnabled.value = saved.aiHdrEnabled
+                    _mirrorFrontCamera.value = saved.mirrorFrontCamera
+                    _preview60FpsEnabled.value = saved.preview60FpsEnabled
+                    _hardwareHqIspEnabled.value = saved.hardwareHqIspEnabled
                     _isFrontCamera.value = saved.isFrontCamera
                     _activeExtension.value = saved.activeExtension
                     _selectedLensRole.value = saved.selectedLensRole
@@ -1391,6 +1422,9 @@ class CameraViewModel @JvmOverloads constructor(
         _activeExtension.value = CaptureExtension.NONE
         setDoubleExposureEnabled(false)
         _aiHdrEnabled.value = true
+        _mirrorFrontCamera.value = true
+        _preview60FpsEnabled.value = false
+        _hardwareHqIspEnabled.value = true
         clearDoubleExposureGhost()
         return viewModelScope.launch {
             prefsRepo.saveRawMode(false)
@@ -1401,6 +1435,10 @@ class CameraViewModel @JvmOverloads constructor(
             prefsRepo.saveSelfTimerMode(0)
             prefsRepo.saveFlashMode(2)
             prefsRepo.saveGalleryFrame(true)
+            prefsRepo.saveAiHdrEnabled(true)
+            prefsRepo.saveMirrorFrontCamera(true)
+            prefsRepo.savePreview60FpsEnabled(false)
+            prefsRepo.saveHardwareHqIspEnabled(true)
             prefsRepo.saveUiStyle(UiStyle.GLASS)
             prefsRepo.saveActiveExtension(CaptureExtension.NONE)
         }
@@ -1835,11 +1873,31 @@ class CameraViewModel @JvmOverloads constructor(
         var originalExposureTime = 0.0
         var originalIso = 0
         var exifOrientation = ExifInterface.ORIENTATION_NORMAL
+        val preservedExifTags = linkedMapOf<String, String>()
+        val exifKeysToPreserve = listOf(
+            ExifInterface.TAG_MAKE,
+            ExifInterface.TAG_MODEL,
+            ExifInterface.TAG_F_NUMBER,
+            ExifInterface.TAG_APERTURE_VALUE,
+            ExifInterface.TAG_EXPOSURE_BIAS_VALUE,
+            ExifInterface.TAG_FOCAL_LENGTH,
+            ExifInterface.TAG_DATETIME,
+            ExifInterface.TAG_DATETIME_ORIGINAL,
+            ExifInterface.TAG_DATETIME_DIGITIZED,
+            ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
+            ExifInterface.TAG_WHITE_BALANCE,
+            ExifInterface.TAG_FLASH,
+            ExifInterface.TAG_METERING_MODE,
+            ExifInterface.TAG_EXPOSURE_PROGRAM
+        )
         try {
             val e = ExifInterface(rawFile.absolutePath)
             originalExposureTime = e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0.0)
             originalIso = e.getAttributeInt(ExifInterface.TAG_ISO_SPEED_RATINGS, 0)
             exifOrientation = e.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            for (tag in exifKeysToPreserve) {
+                e.getAttribute(tag)?.takeIf { it.isNotBlank() }?.let { preservedExifTags[tag] = it }
+            }
         } catch (e: Exception) { Log.e("CameraViewModel", "Error reading original EXIF", e) }
 
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1951,7 +2009,7 @@ class CameraViewModel @JvmOverloads constructor(
             decoder.recycle()
 
             val matrix = orientationMatrix(exifOrientation)
-            if (_isFrontCamera.value && !CropRectCalculator.orientationOps(exifOrientation).mirrorXAfterRotate) matrix.postScale(-1f, 1f)
+            if (_isFrontCamera.value && (_mirrorFrontCamera.value != CropRectCalculator.orientationOps(exifOrientation).mirrorXAfterRotate)) matrix.postScale(-1f, 1f)
 
             finalBitmap = if (matrix.isIdentity) regionBitmap
             else {
@@ -1980,7 +2038,7 @@ class CameraViewModel @JvmOverloads constructor(
                 }) ?: return
 
             val matrix = orientationMatrix(exifOrientation)
-            if (_isFrontCamera.value && !CropRectCalculator.orientationOps(exifOrientation).mirrorXAfterRotate) matrix.postScale(-1f, 1f)
+            if (_isFrontCamera.value && (_mirrorFrontCamera.value != CropRectCalculator.orientationOps(exifOrientation).mirrorXAfterRotate)) matrix.postScale(-1f, 1f)
 
             val normalizedBitmap = try {
                 if (matrix.isIdentity) originalBitmap
@@ -2153,9 +2211,21 @@ class CameraViewModel @JvmOverloads constructor(
 
         try {
             val exifOut = ExifInterface(renamedFile.absolutePath)
+            for ((tag, value) in preservedExifTags) {
+                exifOut.setAttribute(tag, value)
+            }
+            if (ExifInterface.TAG_MAKE !in preservedExifTags && android.os.Build.MANUFACTURER.isNotBlank()) {
+                exifOut.setAttribute(ExifInterface.TAG_MAKE, android.os.Build.MANUFACTURER)
+            }
+            if (ExifInterface.TAG_MODEL !in preservedExifTags && android.os.Build.MODEL.isNotBlank()) {
+                exifOut.setAttribute(ExifInterface.TAG_MODEL, android.os.Build.MODEL)
+            }
             if (originalExposureTime > 0.0) { exifOut.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, originalExposureTime.toString()) }
             if (originalIso > 0) { exifOut.setAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS, originalIso.toString()) }
-            exifOut.setAttribute(ExifInterface.TAG_FOCAL_LENGTH, "${captureFocalLength}.0")
+            if (ExifInterface.TAG_FOCAL_LENGTH !in preservedExifTags) {
+                exifOut.setAttribute(ExifInterface.TAG_FOCAL_LENGTH, "${captureFocalLength}/1")
+            }
+            exifOut.setAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, captureFocalLength.toString())
             // The pixels were already rotated upright by the matrix pass
             // above (EXIF rotation applied to the decoded bitmap before
             // re-encoding), so the saved file is tagged NORMAL. Baking

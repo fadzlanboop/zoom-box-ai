@@ -124,6 +124,7 @@ data class DeviceHardwareProfile(
     val supportsHighQualityStillIsp: Boolean,
     val preferLogicalMultiCamOpticalZoom: Boolean,
     val totalRamGb: Int,
+    val maxOptimalCapturePixels: Long,
     val hdrProfile: AdaptiveHdrProfile
 ) {
     fun summaryLabel(isIndonesian: Boolean): String {
@@ -168,6 +169,7 @@ data class DeviceHardwareProfile(
             supportsHighQualityStillIsp = true,
             preferLogicalMultiCamOpticalZoom = false,
             totalRamGb = 6,
+            maxOptimalCapturePixels = 16_500_000L,
             hdrProfile = AdaptiveHdrProfile.MIDRANGE
         )
     }
@@ -188,11 +190,11 @@ object DeviceHardwareProfiler {
         } else ""
         val raw = "$soc ${Build.HARDWARE} ${Build.BOARD} ${Build.MODEL}".uppercase(Locale.US)
 
-        // Flagship silicon: Snapdragon 8xx / 8 Gen / 8 Elite, Dimensity 9xxx (MT69xx),
+        // Flagship silicon: Snapdragon 8xx / 8 Gen / 8s / 8+ / 8 Elite / 8 Pro, Dimensity 9xxx (MT69xx),
         // Google Tensor (GS101/GS201/Zuma/Laguna), Exynos 2xxx / 99x (s5e99xx), Kirin 9xxx
         val flagshipPatterns = listOf(
-            "SM8", "SDM8", "8 GEN", "8 ELITE", "8S GEN", "KALAMA", "PINEAPPLE", "SUN",
-            "TARO", "LAHAINA", "KONA", "WAIPIO", "CROWN",
+            "SM8", "SDM8", "8 GEN", "8 ELITE", "8S GEN", "8+ GEN", "8 PRO", "888", "870", "865",
+            "KALAMA", "PINEAPPLE", "SUN", "TARO", "LAHAINA", "KONA", "WAIPIO", "CROWN", "PAKALA",
             "MT69", "DIMENSITY 9",
             "TENSOR", "GS101", "GS201", "ZUMA", "LAGUNA",
             "EXYNOS 2", "EXYNOS2", "S5E99", "EXYNOS990", "EXYNOS982",
@@ -200,21 +202,25 @@ object DeviceHardwareProfiler {
         )
         if (flagshipPatterns.any { raw.contains(it) }) return SocTier.FLAGSHIP
 
-        // Upper-midrange / Flagship-killer silicon: Snapdragon 7 Gen / 7+ / 778G,
-        // Dimensity 8xxx (MT689x), Exynos 1480/1580 (s5e8845/s5e8855)
+        // Upper-midrange / Midrange silicon: Snapdragon 7 Gen / 7+ / 7s / 6 Gen / 6s,
+        // Dimensity 8xxx / 7xxx / 6xxx (MT68xx), Exynos 1280/1380/1480/1580, Unisoc T820/T770/T760
         val upperMidPatterns = listOf(
-            "SM7", "7 GEN", "7+ GEN", "7S GEN", "778G", "782G", "SM6450", "6 GEN",
-            "MT689", "MT688", "MT687", "DIMENSITY 8", "DIMENSITY 7",
-            "S5E8845", "S5E8855", "EXYNOS 14", "EXYNOS 15", "EXYNOS14", "EXYNOS15"
+            "SM7", "7 GEN", "7+ GEN", "7S GEN", "778G", "782G", "SM6450", "SM6375", "6 GEN", "6S GEN",
+            "MT689", "MT688", "MT687", "MT685", "MT683", "DIMENSITY 8", "DIMENSITY 7", "DIMENSITY 6",
+            "S5E8855", "S5E8845", "S5E8835", "S5E8825", "EXYNOS 15", "EXYNOS 14", "EXYNOS 13", "EXYNOS 12",
+            "EXYNOS15", "EXYNOS14", "EXYNOS13", "EXYNOS12",
+            "UMS9620", "T820", "T770", "T760"
         )
         if (upperMidPatterns.any { raw.contains(it) }) return SocTier.UPPER_MID
 
-        // Entry-level silicon: Helio G25-G99 / A-series, Unisoc/Spreadtrum T6xx/SC98xx,
-        // Snapdragon 4xx / 680 / 685 (SM4xxx, SM6225)
+        // Entry-level & legacy silicon: MediaTek Helio G25..G99/G99 Ultra/G100/G200, Helio P20/P25/P35/P60/P70/P90,
+        // Helio A-series (MT67xx), Unisoc/Spreadtrum T6xx/SC98xx, Snapdragon 4xx/662/665/680/685, Exynos 850/1330
         val entryPatterns = listOf(
-            "HELIO G", "HELIO A", "HELIO P", "MT67",
-            "UNISOC", "SPREADTRUM", "UMS9", "SC98", "T606", "T612", "T616", "T618",
-            "SM4", "SM6225", "SM6115", "BENGAL", "KHAJE"
+            "HELIO G", "HELIO A", "HELIO P", "G200", "G100", "G99", "G96", "G95", "G90", "G88", "G85",
+            "G81", "G80", "G70", "G37", "G36", "G35", "G25", "P95", "P90", "P70", "P65", "P60",
+            "P35", "P25", "P23", "P22", "P20", "MT67",
+            "UNISOC", "SPREADTRUM", "UMS9", "SC98", "T603", "T606", "T610", "T612", "T615", "T616", "T618", "T620",
+            "SM4", "4 GEN", "SM6225", "SM6115", "SM6125", "BENGAL", "KHAJE", "EXYNOS 850", "EXYNOS 1330"
         )
         if (entryPatterns.any { raw.contains(it) }) return SocTier.ENTRY
 
@@ -402,6 +408,7 @@ object DeviceHardwareProfiler {
                 supportsHighQualityStillIsp = supportsHqStill,
                 preferLogicalMultiCamOpticalZoom = preferLogicalOptical,
                 totalRamGb = totalRamGb,
+                maxOptimalCapturePixels = if (totalRamGb <= 4) 13_500_000L else 16_500_000L,
                 hdrProfile = hdrProfile
             )
             Log.i(

@@ -135,6 +135,9 @@ private fun SettingsContent(
     val shutterSoundEnabled by viewModel.shutterSoundEnabled.collectAsState()
     val doubleExposureActive by viewModel.doubleExposureActive.collectAsState()
     val aiHdrEnabled by viewModel.aiHdrEnabled.collectAsState()
+    val mirrorFrontCamera by viewModel.mirrorFrontCamera.collectAsState()
+    val preview60FpsEnabled by viewModel.preview60FpsEnabled.collectAsState()
+    val hardwareHqIspEnabled by viewModel.hardwareHqIspEnabled.collectAsState()
     val hardwareProfile by viewModel.hardwareProfile.collectAsState()
     val isIndonesian = remember(context) { AppLanguage.getCurrent(context) == AppLanguage.INDONESIAN }
     // No ghost yet means the effect is armed but has nothing to blend with:
@@ -334,6 +337,45 @@ private fun SettingsContent(
                             onCheckedChange = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 viewModel.setAiHdrEnabled(!aiHdrEnabled)
+                            }
+                        )
+                        CardDivider()
+                        SettingsSwitchRow(
+                            icon = Icons.Rounded.CameraAlt,
+                            label = stringResource(R.string.mirror_front_label),
+                            subtitle = stringResource(R.string.mirror_front_subtitle),
+                            checked = mirrorFrontCamera,
+                            enabled = true,
+                            testTag = "mirror_front_switch",
+                            onCheckedChange = { enabled ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.setMirrorFrontCamera(enabled)
+                            }
+                        )
+                        CardDivider()
+                        SettingsSwitchRow(
+                            icon = Icons.Rounded.Tune,
+                            label = stringResource(R.string.hardware_hq_isp_label),
+                            subtitle = stringResource(R.string.hardware_hq_isp_subtitle),
+                            checked = hardwareHqIspEnabled,
+                            enabled = true,
+                            testTag = "hardware_hq_isp_switch",
+                            onCheckedChange = { enabled ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.setHardwareHqIspEnabled(enabled)
+                            }
+                        )
+                        CardDivider()
+                        SettingsSwitchRow(
+                            icon = Icons.Rounded.Refresh,
+                            label = stringResource(R.string.preview_60fps_label),
+                            subtitle = stringResource(R.string.preview_60fps_subtitle),
+                            checked = preview60FpsEnabled,
+                            enabled = true,
+                            testTag = "preview_60fps_switch",
+                            onCheckedChange = { enabled ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.setPreview60FpsEnabled(enabled)
                             }
                         )
                     }
