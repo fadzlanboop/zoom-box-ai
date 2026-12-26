@@ -2439,7 +2439,7 @@ object VisionAdvisorClient {
                 )
             )
 
-            subjectNames.take(3).forEachIndexed { idx, name ->
+            subjectNames.take(4).forEachIndexed { idx, name ->
                 val det = mlDetections.getOrNull(idx)
                 val subBox = det?.box ?: run {
                     val (zx, zy) = regionCenters.getOrElse(idx) { focalX to focalY }

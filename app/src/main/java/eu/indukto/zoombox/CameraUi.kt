@@ -3116,6 +3116,35 @@ fun CameraActiveScreen(
                                         anchorPitch = snapPitch,
                                         anchorRotation = snapRot
                                     )
+                                }.let { rawAnchored ->
+                                    if (rawAnchored.subjects.size <= 1) rawAnchored
+                                    else {
+                                        val deduped = mutableListOf<eu.indukto.zoombox.ai.AiDetectedSubject>()
+                                        for (sub in rawAnchored.subjects) {
+                                            val dup = deduped.any { prev ->
+                                                prev.name.equals(sub.name, ignoreCase = true) &&
+                                                    kotlin.math.hypot(
+                                                        (prev.box.centerX - sub.box.centerX).toDouble(),
+                                                        (prev.box.centerY - sub.box.centerY).toDouble()
+                                                    ) < 0.09
+                                            }
+                                            if (!dup) deduped.add(sub)
+                                        }
+                                        val nameTotals = deduped.groupingBy { it.name.trim().lowercase() }.eachCount()
+                                        val nameCounters = HashMap<String, Int>()
+                                        val disambiguated = deduped.map { sub ->
+                                            val key = sub.name.trim().lowercase()
+                                            if ((nameTotals[key] ?: 0) > 1) {
+                                                val n = (nameCounters[key] ?: 0) + 1
+                                                nameCounters[key] = n
+                                                sub.copy(name = "${sub.name.trim()} $n")
+                                            } else sub
+                                        }
+                                        rawAnchored.copy(
+                                            subjects = disambiguated,
+                                            selectedSubjectIndex = rawAnchored.selectedSubjectIndex.coerceIn(0, disambiguated.lastIndex)
+                                        )
+                                    }
                                 }
                                 // Open scenic scenes (SKY / LANDSCAPE without explicit user tap) have no discrete
                                 // patch to track visually; use pure 1:1 real-FOV gyroscope so tilting up toward
@@ -3501,51 +3530,7 @@ fun CameraActiveScreen(
             }
         }
 
-        // Hybrid Offline-to-Online AI Live Scout Pill (YOLO11n+22-Pocket -> direct Online Vision AI handoff)
-        val liveScout = aiFramingState.scoutCandidate
-        val showScoutPill = aiFramingState.liveScoutEnabled &&
-            aiFramingState.stage == AiFlowStage.IDLE &&
-            liveScout != null &&
-            !showLowLightWarning &&
-            selectedPhoto == null &&
-            !showPresetPicker &&
-            !showFeatureHubSheet
-        AnimatedVisibility(
-            visible = showScoutPill,
-            enter = fadeIn(tween(240)),
-            exit = fadeOut(tween(220)),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 12.dp)
-        ) {
-            liveScout?.let { sc ->
-                val scoutMm = (23f * sc.suggestedZoom + 0.5f).toInt().coerceAtLeast(23)
-                val isIdPill = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xD910151F))
-                        .border(1.dp, Color(0xCCFACC15), RoundedCornerShape(999.dp))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            runAiAnalyze(null)
-                        }
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = if (isIdPill) {
-                            "✨ ${sc.subjectName} • ${scoutMm}mm • Bidik AI"
-                        } else {
-                            "✨ ${sc.subjectName} • ${scoutMm}mm • Launch AI"
-                        },
-                        color = Color(0xFFFEF08A),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
+        // AI Live Scout runs 100% silently in the background (v5.0.6) — no visible viewfinder pill.
 
         // Seamless 1.0x freeze-frame cover during manual ZoomBox hardware-zoom capture
         manualZoomFreezeCover?.let { frozen ->
@@ -3846,20 +3831,41 @@ fun CameraActiveScreen(
                 .size(width = vfWidth, height = vfHeight),
             onSelectSubject = { subIdx ->
                 val cur = aiFramingState.result ?: return@AiViewfinderOverlay
+                val safeSub = subIdx.coerceIn(0, cur.subjects.lastIndex)
+                if (safeSub == cur.selectedSubjectIndex && aiFramingState.stage == AiFlowStage.LOCKED) {
+                    return@AiViewfinderOverlay
+                }
                 val prevSubName = cur.subjects.getOrNull(cur.selectedSubjectIndex)?.name
-                val nextSubName = cur.subjects.getOrNull(subIdx)?.name
+                val nextSubName = cur.subjects.getOrNull(safeSub)?.name
                 if (!nextSubName.isNullOrBlank() && nextSubName != prevSubName) {
                     AiLearningMemory.recordSubjectChoice(aiContext, acceptedLabel = nextSubName, rejectedLabel = prevSubName)
                 }
-                val safeSub = subIdx.coerceIn(0, cur.subjects.lastIndex)
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                subjectTracker.reset()
+                if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
+                    runCatching { viewModel.setZoom(1.0f) }
+                }
+                if (aiFramingState.autoEvApplied != null) {
+                    runCatching { viewModel.setExposure(0f) }
+                }
+                // Preserve original 3D world-space anchor (anchorYaw/Pitch/Rotation) so returning
+                // to ALIGN_CAMERA immediately projects the Yellow Tracking Box + '+' guidance arrow
+                // straight toward the newly selected object's real-world direction!
                 val updated = cur.copy(
                     selectedSubjectIndex = safeSub,
-                    selectedAngleIndex = 0,
-                    anchorYaw = levelState.yawDegrees,
-                    anchorPitch = levelState.pitchDegrees,
-                    anchorRotation = levelState.rotationMatrix
+                    selectedAngleIndex = 0
                 )
-                applyAiRecommendation(updated)
+                aiFramingState = aiFramingState.copy(
+                    stage = AiFlowStage.ALIGN_CAMERA,
+                    result = updated,
+                    showBoxOverlay = false,
+                    trackedCenterX = null,
+                    trackedCenterY = null,
+                    trackedWidth = null,
+                    trackedHeight = null,
+                    autoShutterProgress = 0f,
+                    autoEvApplied = null
+                )
             },
             onAlignedLock = {
                 val cur = aiFramingState.result ?: return@AiViewfinderOverlay
@@ -3870,11 +3876,18 @@ fun CameraActiveScreen(
                 val safeSub = subIdx.coerceIn(0, cur.subjects.lastIndex)
                 if (safeSub != cur.selectedSubjectIndex) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    subjectTracker.reset()
                     val updated = cur.copy(
                         selectedSubjectIndex = safeSub,
                         selectedAngleIndex = 0
                     )
-                    aiFramingState = aiFramingState.copy(result = updated)
+                    aiFramingState = aiFramingState.copy(
+                        result = updated,
+                        trackedCenterX = null,
+                        trackedCenterY = null,
+                        trackedWidth = null,
+                        trackedHeight = null
+                    )
                 }
             },
             onLockSubject = { subIdx ->
