@@ -1855,7 +1855,7 @@ object VisionAdvisorClient {
             // 5. Sky / Clouds / Sunset vs Open Nature Landscape
             // Centers the sunset/sky/nature focal anchor while keeping left & right surrounding elements framed!
             sceneCategory == SceneCategory.SKY -> {
-                val isSunsetGlow = lighting.isGoldenHour || lighting.warmthBias > 0.08f
+                val isSunsetGlow = lighting.isGoldenHour || (lighting.isBacklit && lighting.topLuma > 0.55f)
                 val skyZ = snapToOpticalCrispStep(primaryZ.coerceIn(1.25f, if (isSunsetGlow) 2.0f else 1.75f), safeCeiling)
                 val skMm = (23f * skyZ + 0.5f).toInt()
                 listOf(
@@ -1909,7 +1909,7 @@ object VisionAdvisorClient {
             }
 
             sceneCategory == SceneCategory.LANDSCAPE -> {
-                val isSunsetGlow = lighting.isGoldenHour || lighting.warmthBias > 0.08f
+                val isSunsetGlow = lighting.isGoldenHour || (lighting.isBacklit && lighting.topLuma > 0.55f)
                 val scenicZ = snapToOpticalCrispStep(primaryZ.coerceIn(1.25f, 1.85f), safeCeiling)
                 val sMm = (23f * scenicZ + 0.5f).toInt()
                 val highSky = isSunsetGlow || geometry.horizonY > 0.54f
