@@ -81,7 +81,9 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
         var smoothMotion = 0f
         var steadySinceNs = 0L
         var lastSteadyState = true
-        val alpha = 0.34f
+        var smoothYawRate = 0f
+        var smoothPitchRate = 0f
+        var lastRateNs = 0L
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
@@ -170,9 +172,9 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                         // crisp & responsive when panning/tilting fast (zero lag).
                         val angularSpeed = abs(dyaw) + abs(dpitchRaw)
                         val dynAlpha = when {
-                            angularSpeed < 0.35f -> 0.16f
-                            angularSpeed < 1.20f -> 0.28f
-                            else -> 0.46f
+                            angularSpeed < 0.30f -> 0.18f
+                            angularSpeed < 1.10f -> 0.34f
+                            else -> 0.58f
                         }
                         smoothYaw += dyaw * dynAlpha
                         smoothPitch += dpitchRaw * dynAlpha
@@ -187,7 +189,16 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                     var stepDyaw = smoothYaw - lastYaw
                     while (stepDyaw > 180f) stepDyaw -= 360f
                     while (stepDyaw < -180f) stepDyaw += 360f
-                    val instMotion = abs(stepDyaw) + abs(smoothPitch - lastPitch) + abs(smoothRoll - lastRoll)
+                    val stepDpitch = smoothPitch - lastPitch
+                    if (lastRateNs > 0L) {
+                        val dtSec = ((nowNs - lastRateNs) / 1_000_000_000f).coerceIn(0.004f, 0.12f)
+                        val instYawRate = (stepDyaw / dtSec).coerceIn(-120f, 120f)
+                        val instPitchRate = (stepDpitch / dtSec).coerceIn(-120f, 120f)
+                        smoothYawRate = smoothYawRate * 0.68f + instYawRate * 0.32f
+                        smoothPitchRate = smoothPitchRate * 0.68f + instPitchRate * 0.32f
+                    }
+                    lastRateNs = nowNs
+                    val instMotion = abs(stepDyaw) + abs(stepDpitch) + abs(smoothRoll - lastRoll)
                     smoothMotion = smoothMotion * 0.72f + instMotion * 0.28f
                     if (smoothMotion <= 0.55f) {
                         if (steadySinceNs == 0L) steadySinceNs = nowNs
@@ -200,10 +211,10 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                     val snapChanged = currentSnapDeg != lastSnapDeg
                     val steadyChanged = isSteadyNow != lastSteadyState
                     val movedEnough = snapChanged || steadyChanged ||
-                        abs(smoothYaw - lastYaw) >= 0.08f ||
-                        abs(smoothPitch - lastPitch) >= 0.08f ||
-                        abs(smoothRoll - lastRoll) >= 0.15f
-                    if (lastEmitNs == 0L || snapChanged || steadyChanged || (nowNs - lastEmitNs >= 12_000_000L && movedEnough)) {
+                        abs(smoothYaw - lastYaw) >= 0.06f ||
+                        abs(smoothPitch - lastPitch) >= 0.06f ||
+                        abs(smoothRoll - lastRoll) >= 0.14f
+                    if (lastEmitNs == 0L || snapChanged || steadyChanged || (nowNs - lastEmitNs >= 8_000_000L && movedEnough)) {
                         lastEmitNs = nowNs
                         lastYaw = smoothYaw
                         lastPitch = smoothPitch
@@ -220,7 +231,9 @@ fun rememberLevelState(enabled: Boolean = true): State<LevelState> {
                             sensorSource = sourceLabel,
                             orientationSnapDeg = currentSnapDeg,
                             isHandSteady = isSteadyNow,
-                            shakeLevel = shakeNorm
+                            shakeLevel = shakeNorm,
+                            yawRateDegPerSec = smoothYawRate,
+                            pitchRateDegPerSec = smoothPitchRate
                         )
                     }
                 }

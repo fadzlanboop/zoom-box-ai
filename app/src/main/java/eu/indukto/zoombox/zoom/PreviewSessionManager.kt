@@ -640,13 +640,16 @@ class PreviewSessionManager(
         // variable low-light-safe range (e.g. [15..30, 60] or [15..30, 30]) instead
         // of forcing fixed [60, 60] which causes blackscreens/frame-drops in dim rooms
         // or on MediaTek/OEM HALs that only advertise variable ranges.
-        // Cap preview AE target FPS at <=30fps in Photo Mode.
-        // Requesting 60fps on Samsung Exynos / One UI and many Camera2 HALs forces
-        // high-speed sensor binning and makes CameraX drop ImageCapture JPEG from
-        // full 12MP (4000x3000) down to 1.55MP (1440x1080).
-        val maxUpperFps = if (prefer60FpsPreview) 60 else 30
+        // In default Photo Mode (prefer60FpsPreview == false), DO NOT call setTargetFrameRate() at all!
+        // In CameraX 1.5+, passing ANY explicit target FPS (even [15, 30]) triggers FPS-constrained
+        // surface filtering that rejects full 12MP (4000x3000) JPEG streams on Samsung Exynos,
+        // Snapdragon, MediaTek, and Unisoc HALs whose full-res JPEG minFrameDuration exceeds 33.3ms
+        // (dropping capture from 12MP down to 2880x2160 / 6-7MP). Leaving targetFrameRate unset
+        // keeps smooth native 30fps preview while unlocking TRUE FULL 12MP-16MP ImageCapture!
+        if (!prefer60FpsPreview) return
+
         val preferred = ranges
-            .filter { it.upper <= maxUpperFps && it.lower <= 30 }
+            .filter { it.upper <= 60 && it.lower <= 30 }
             .maxByOrNull { it.upper * 100 + (30 - kotlin.math.abs(it.lower - 15)) }
         if (preferred != null) {
             builder.setTargetFrameRate(preferred)

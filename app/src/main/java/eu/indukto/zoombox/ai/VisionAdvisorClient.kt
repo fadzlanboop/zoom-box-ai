@@ -387,7 +387,7 @@ object VisionAdvisorClient {
             runCatching { analyzeLightingAndGaps(bitmap) }.getOrNull()
         } else null
         val safeCeiling = predictSafeCrispZoomCeiling(lighting)
-        val rawZ = computeDistanceAdaptiveZoom(cleanBox, SceneCategory.OBJECT).coerceIn(1.25f, safeCeiling)
+        val rawZ = computeDistanceAdaptiveZoom(cleanBox, SceneCategory.OBJECT, horizonY = 0.30f, pitchDegrees = anchorPitch).coerceIn(1.25f, safeCeiling)
         val primaryZ = snapToOpticalCrispStep(rawZ, safeCeiling)
         val tighterZ = snapToOpticalCrispStep((primaryZ * 1.25f).coerceAtMost(safeCeiling), safeCeiling)
         val pMm = (23f * primaryZ + 0.5f).toInt().coerceAtLeast(29)
@@ -1471,12 +1471,13 @@ object VisionAdvisorClient {
             else -> 0.667f
         }
 
-        // True distance-adaptive focal length from real YOLO/13-crop box span, snapped to optical crisp steps
-        val rawAdaptiveZ = when {
-            isDistantSubject -> (0.48f / span).coerceIn(2.0f, safeCeiling)
-            span <= 0.52f -> (0.58f / span).coerceIn(1.5f, safeCeiling)
-            else -> (0.72f / span).coerceIn(1.25f, 1.5f)
-        }
+        // True Inverted-Pyramid distance-adaptive focal length from real YOLO/13-crop box + horizon depth
+        val rawAdaptiveZ = computeDistanceAdaptiveZoom(
+            box = subjectBox,
+            category = sceneCategory,
+            horizonY = geometry.horizonY,
+            pitchDegrees = anchorPitch
+        ).coerceIn(if (isDistantSubject) 2.2f else 1.25f, safeCeiling)
         val primaryZ = snapToOpticalCrispStep(rawAdaptiveZ, safeCeiling)
         val tighterZ = snapToOpticalCrispStep((primaryZ * 1.28f).coerceAtMost(safeCeiling), safeCeiling)
         val widerZ = snapToOpticalCrispStep((primaryZ * 0.78f).coerceAtLeast(1.25f), safeCeiling)
@@ -2422,23 +2423,70 @@ object VisionAdvisorClient {
     internal fun predictSafeCrispZoomCeiling(lighting: SceneLightingProfile?): Float {
         if (lighting == null) return 2.8f
         return when {
-            lighting.isLowLight || lighting.meanLuma < 0.24f -> 1.85f
-            lighting.meanLuma < 0.40f -> 2.40f
-            lighting.meanLuma >= 0.46f -> 3.80f
-            else -> 3.20f
+            lighting.isLowLight || lighting.meanLuma < 0.20f -> 2.40f
+            lighting.meanLuma < 0.36f -> 3.60f
+            lighting.meanLuma >= 0.36f -> 4.60f
+            else -> 3.80f
         }
     }
 
-    fun computeDistanceAdaptiveZoom(box: AiNormalizedBox, category: SceneCategory): Float {
-        val span = max(box.width, box.height).coerceIn(0.10f, 0.90f)
+    /**
+     * Inverted Perspective Pyramid Depth Estimator ("piramida dilihat dari bawah"):
+     * Models the camera frustum as a perspective pyramid where the bottom edge (y = 1.0) is the
+     * wide foreground base (closest to camera) and the upper horizon/apex (y -> horizonY) is the
+     * narrow distant depth plane. Objects whose base sits higher in the pyramid AND occupy a small
+     * angular area are farther away -> receive a stronger perspective depth boost for tighter zoom.
+     */
+    fun estimatePyramidDepthFactor(
+        box: AiNormalizedBox,
+        horizonY: Float = 0.30f,
+        pitchDegrees: Float = 0f
+    ): Float {
+        // When looking steeply straight down (flat-lay < -62 deg) or straight up at sky (> +32 deg),
+        // ground-plane pyramid foreshortening doesn't apply -> neutral 1.0x perspective factor.
+        if (pitchDegrees < -62f || pitchDegrees > 32f) return 1.0f
+        val effectiveHorizon = horizonY.coerceIn(0.18f, 0.44f)
+        // Ground contact point of the subject inside the pyramid viewed from below
+        val groundY = box.bottom.coerceIn(effectiveHorizon + 0.08f, 0.99f)
+        val pyramidBaseSpan = (1.0f - effectiveHorizon).coerceAtLeast(0.35f)
+        // 1.0 at bottom foreground edge -> shrinks toward 0.18 near distant pyramid apex
+        val groundRatio = ((groundY - effectiveHorizon) / pyramidBaseSpan).coerceIn(0.18f, 1.0f)
+        // Inverse-perspective depth ratio (1.0x foreground, ~1.4x mid-floor, up to 2.35x far)
+        val rawDepth = (1.0f / groundRatio).coerceIn(1.0f, 2.35f)
+        // Smooth blend when camera pitch approaches flat-lay or sky limits
+        val pitchConfidence = when {
+            pitchDegrees < -45f -> ((pitchDegrees + 62f) / 17f).coerceIn(0f, 1f)
+            pitchDegrees > 18f -> ((32f - pitchDegrees) / 14f).coerceIn(0f, 1f)
+            else -> 1.0f
+        }
+        return 1.0f + (rawDepth - 1.0f) * pitchConfidence
+    }
+
+    fun computeDistanceAdaptiveZoom(
+        box: AiNormalizedBox,
+        category: SceneCategory,
+        horizonY: Float = 0.30f,
+        pitchDegrees: Float = 0f
+    ): Float {
+        val maxSpan = max(box.width, box.height).coerceIn(0.06f, 0.92f)
+        val areaSpan = kotlin.math.sqrt((box.width * box.height).coerceAtLeast(0.0025f)).coerceIn(0.05f, 0.90f)
+        // Geometric subject size combines 2D area footprint + max span so slim/tall distant objects
+        // (like bottles, people, poles) aren't underestimated as "close".
+        val geomSpan = (areaSpan * 0.55f + maxSpan * 0.45f).coerceIn(0.06f, 0.90f)
         val targetFill = when (category) {
             SceneCategory.LANDSCAPE, SceneCategory.SKY -> 0.62f
-            SceneCategory.PORTRAIT -> 0.48f
-            else -> 0.52f
+            SceneCategory.PORTRAIT -> 0.50f
+            else -> 0.56f
         }
-        // Floor at 1.25x (~29mm) so AI Guide & AI Object ALWAYS display the signature white ZoomBox frame
-        val raw = (targetFill / span).coerceIn(1.25f, 4.2f)
-        return (kotlin.math.round(raw * 20f) / 20f).coerceIn(1.25f, 4.2f)
+        val pyramidDepth = if (category == SceneCategory.SKY || category == SceneCategory.LANDSCAPE) {
+            1.0f
+        } else {
+            estimatePyramidDepthFactor(box, horizonY, pitchDegrees)
+        }
+        // Pyramid perspective boost: distant objects higher in the inverted pyramid zoom closer
+        val depthBoost = (1.0f + (pyramidDepth - 1.0f) * 0.36f).coerceIn(1.0f, 1.48f)
+        val raw = ((targetFill / geomSpan) * depthBoost).coerceIn(1.25f, 4.8f)
+        return (kotlin.math.round(raw * 20f) / 20f).coerceIn(1.25f, 4.8f)
     }
 
     private fun parseAngles(
@@ -2483,7 +2531,7 @@ object VisionAdvisorClient {
                         z = max(z, userMinZ).coerceIn(1.25f, 4.2f)
                     }
                     // Apply Optical Sharpness Predictor ceiling unless user explicitly zoomed tighter manually
-                    val effectiveMaxZ = max(opticalCrispCeiling, previousZoom.coerceAtLeast(1.25f)).coerceAtMost(3.8f)
+                    val effectiveMaxZ = max(opticalCrispCeiling, previousZoom.coerceAtLeast(1.25f)).coerceAtMost(4.6f)
                     var clampedZ = min(z, effectiveMaxZ).coerceIn(1.25f, effectiveMaxZ)
                     // Snap gently to native optical/in-sensor sweet spots (1.5x, 2.0x, 3.0x) when within ±0.10x for max crispness
                     for (sweet in floatArrayOf(1.5f, 2.0f, 3.0f)) {

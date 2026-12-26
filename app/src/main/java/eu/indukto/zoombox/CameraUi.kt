@@ -216,6 +216,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.navigationBarsPadding
 import eu.indukto.zoombox.ai.AiFlowStage
+import eu.indukto.zoombox.ai.SceneCategory
 import eu.indukto.zoombox.ai.AiCompositionIntent
 import eu.indukto.zoombox.ai.AiFramingResult
 import eu.indukto.zoombox.ai.AiFramingUiState
@@ -2996,7 +2997,7 @@ fun CameraActiveScreen(
             }
             isZoomingOutAfterAi = false
             viewModel.digitalZoomRatio.collect { rawTarget ->
-                val targetZ = rawTarget.coerceIn(1.25f, maxHw.coerceAtMost(4.5f))
+                val targetZ = rawTarget.coerceIn(1.25f, maxHw.coerceAtMost(5.0f))
                 val startZ = currentHwZoomRef.floatValue.coerceIn(1.0f, maxHw)
                 if (kotlin.math.abs(targetZ - startZ) < 0.01f) return@collect
                 if (startZ <= 1.02f) {
@@ -3026,68 +3027,35 @@ fun CameraActiveScreen(
             }
         }
 
-        // Live subject tracker runs ONLY during ALIGN_CAMERA to help guide the colored ring;
-        // once LOCKED, viewfinder stays 100% clean and zoomed without any tracking box distraction.
+        // Complementary Passive Visual Residual Loop during ALIGN_CAMERA:
+        // Runs YOLO11n + KalmanByteTracker every 90ms on Dispatchers.Default ONLY for discrete
+        // subjects (never open sky/landscape). Feeds rock-solid (confidence >= 0.84f) visual
+        // measurements to AiOverlay's Kalman innovation gate so walking sideways or moving subjects
+        // stay tracked smoothly WITHOUT ever resetting the master Game Gyro anchor!
         LaunchedEffect(aiFramingState.stage, aiFramingState.result) {
-            if (aiFramingState.stage != AiFlowStage.ALIGN_CAMERA) {
+            val activeRes = aiFramingState.result
+            if (aiFramingState.stage != AiFlowStage.ALIGN_CAMERA || activeRes == null) {
                 return@LaunchedEffect
             }
-            // Skip visual patch-tracking for pure-gyro open scenic scenes (trackedCenterX == null)
-            // so sky/sunset/landscape alignment follows exact 1:1 real-FOV gyroscope cleanly.
-            if (aiFramingState.trackedCenterX == null || aiFramingState.trackedCenterY == null) {
-                return@LaunchedEffect
-            }
-            val initialAiZoom = viewModel.digitalZoomRatio.value.coerceIn(1.25f, 4.2f)
-            var lastAutoZoom = initialAiZoom
-            var userOverrodeZoom = false
-            var scaleConfirmFrames = 0
+            val subBox = activeRes.activeAngle.box
+            val isOpenScenic = (subBox.width > 0.68f && subBox.height > 0.68f) ||
+                activeRes.sceneCategory == SceneCategory.SKY ||
+                activeRes.sceneCategory == SceneCategory.LANDSCAPE
+            if (isOpenScenic) return@LaunchedEffect
+
             while (true) {
-                kotlinx.coroutines.delay(65)
+                kotlinx.coroutines.delay(90)
                 val liveSnap = snapshotProviderRef.value?.invoke() ?: continue
                 val tracked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     runCatching { subjectTracker.track(liveSnap) }.getOrNull()
                 }
-                // Anti-jump visual tracking: require rock-solid confidence (>= 0.78f) AND reject
-                // sudden outlier jumps (> 0.14f from current position) so the yellow frame NEVER teleports
-                // to a wrong object; blend smoothly (alpha = 0.22f) for silky zero-jitter tracking!
-                val prevTx = aiFramingState.trackedCenterX
-                val prevTy = aiFramingState.trackedCenterY
-                val jumpDist = if (tracked != null && prevTx != null && prevTy != null) {
-                    kotlin.math.hypot((tracked.centerX - prevTx).toDouble(), (tracked.centerY - prevTy).toDouble()).toFloat()
-                } else 0f
-                if (tracked != null && tracked.confidence >= 0.78f && jumpDist <= 0.14f) {
-                    val smoothTx = if (prevTx != null) prevTx + (tracked.centerX - prevTx) * 0.22f else tracked.centerX
-                    val smoothTy = if (prevTy != null) prevTy + (tracked.centerY - prevTy) * 0.22f else tracked.centerY
+                if (tracked != null && tracked.confidence >= 0.84f) {
                     aiFramingState = aiFramingState.copy(
-                        trackedCenterX = smoothTx,
-                        trackedCenterY = smoothTy,
+                        trackedCenterX = tracked.centerX,
+                        trackedCenterY = tracked.centerY,
                         trackedWidth = tracked.boxWidth,
                         trackedHeight = tracked.boxHeight
                     )
-                    // Anti-jitter distance-adaptive ZoomBox: requires a real, sustained (>6 frames)
-                    // >=22% distance change before smoothly adapting zoom, so a stationary camera stays rock-solid.
-                    val currentLiveZoom = viewModel.digitalZoomRatio.value
-                    if (kotlin.math.abs(currentLiveZoom - lastAutoZoom) > 0.22f) {
-                        userOverrodeZoom = true
-                    }
-                    if (!userOverrodeZoom && !isFrontCamera && selectedLensRole == LensRole.PRIMARY && tracked.confidence >= 0.78f) {
-                        val sr = tracked.scaleRatio.coerceIn(0.55f, 2.60f)
-                        if (sr >= 1.24f || sr <= 0.78f) {
-                            scaleConfirmFrames++
-                        } else {
-                            scaleConfirmFrames = 0
-                        }
-                        if (scaleConfirmFrames >= 6) {
-                            val targetLiveZoom = (initialAiZoom / sr).coerceIn(1.22f, 4.2f)
-                            val steppedZoom = (lastAutoZoom + (targetLiveZoom - lastAutoZoom) * 0.14f).coerceIn(1.22f, 4.2f)
-                            if (kotlin.math.abs(steppedZoom - lastAutoZoom) >= 0.10f) {
-                                lastAutoZoom = steppedZoom
-                                runCatching { viewModel.setZoom(steppedZoom) }
-                            }
-                        }
-                    } else {
-                        scaleConfirmFrames = 0
-                    }
                 }
             }
         }
@@ -3745,7 +3713,9 @@ fun CameraActiveScreen(
         val vfBottomPx = with(morphDensity) { (vfTop + vfHeight).roundToPx() }
         val hideZoomPillForAi = aiFramingState.stage in setOf(
             AiFlowStage.SCANNING,
+            AiFlowStage.SELECT_SUBJECT,
             AiFlowStage.ALIGN_CAMERA,
+            AiFlowStage.LOCKED,
             AiFlowStage.DRAW_YOUR_FRAME
         )
         Box(

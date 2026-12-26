@@ -184,7 +184,52 @@ data class DeviceHardwareProfile(
 object DeviceHardwareProfiler {
     private const val TAG = "DeviceHardwareProfiler"
 
+    /**
+     * Samsung Indonesia Priority Lineup Classifier:
+     * Explicitly recognizes popular & viral Samsung models in Indonesia from Entry-Level
+     * (A04/A05/A05s/A06/A07, A14/A15/A16/A17, M05/M06/M14/M15) through Mid-Range
+     * (A24/A25/A26, A34/A35/A36, A54/A55/A56, M34/M35/M54/M55) up to Flagship Killer & Flagship
+     * (S21 FE/S23 FE/S24 FE/S25 FE, S22/S23/S24/S25, Z Flip/Fold), even when Build.SOC_MODEL
+     * reports internal Exynos codenames (S5E8535/S5E8825/S5E8835/S5E8845/S5E8855/S5E9925/S5E9945).
+     */
+    private fun classifySamsungModelTier(): SocTier? {
+        val mfr = Build.MANUFACTURER.orEmpty().uppercase(Locale.US)
+        val model = Build.MODEL.orEmpty().uppercase(Locale.US)
+        if (!mfr.contains("SAMSUNG") && !model.startsWith("SM-")) return null
+
+        // Flagship & Flagship Killer (up through 2026: S22–S26 Ultra/Edge, S23–S26 FE, Z Fold/Flip up to 8)
+        val samsungFlagship = listOf(
+            "SM-S9",                               // S22/S23/S24/S25/S26, S25/S26 Edge, Ultra
+            "SM-S71", "SM-S72", "SM-S73", "SM-S74", "SM-S75", // S23 FE, S24 FE, S25 FE, S26 FE (SM-S741)
+            "SM-G99", "SM-F9", "SM-F7"             // S21/S21 FE, Z Fold 4-8 (SM-F971), Z Flip 4-8
+        )
+        if (samsungFlagship.any { model.startsWith(it) }) return SocTier.FLAGSHIP
+
+        // Upper-Midrange & Midrange (up through 2026: A57/A56/A55/A54/A53, A37/A36/A35/A34, A27/A26/A25/A24, M5x/M3x)
+        val samsungMid = listOf(
+            "SM-A58", "SM-A57", "SM-A56", "SM-A55", "SM-A54", "SM-A53",
+            "SM-A38", "SM-A37", "SM-A36", "SM-A35", "SM-A34", "SM-A33",
+            "SM-A28", "SM-A27", "SM-A26", "SM-A25", "SM-A24",
+            "SM-M57", "SM-M56", "SM-M55", "SM-M54",
+            "SM-M37", "SM-M36", "SM-M35", "SM-M34"
+        )
+        if (samsungMid.any { model.startsWith(it) }) return SocTier.UPPER_MID
+
+        // Entry-Level viral Samsung Indonesia (up through 2026: A08/A07/A07s/A06/A05/A04, A18/A17/A16/A15/A14, M0x/M1x)
+        val samsungEntry = listOf(
+            "SM-A08", "SM-A07", "SM-A06", "SM-A05", "SM-A04",
+            "SM-A18", "SM-A17", "SM-A16", "SM-A15", "SM-A14",
+            "SM-M18", "SM-M17", "SM-M16", "SM-M15", "SM-M14",
+            "SM-M08", "SM-M07", "SM-M06", "SM-M05"
+        )
+        if (samsungEntry.any { model.startsWith(it) }) return SocTier.ENTRY
+
+        return null
+    }
+
     private fun classifySocTier(): SocTier {
+        classifySamsungModelTier()?.let { return it }
+
         val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Build.SOC_MODEL.orEmpty()
         } else ""
@@ -197,7 +242,7 @@ object DeviceHardwareProfiler {
             "KALAMA", "PINEAPPLE", "SUN", "TARO", "LAHAINA", "KONA", "WAIPIO", "CROWN", "PAKALA",
             "MT69", "DIMENSITY 9",
             "TENSOR", "GS101", "GS201", "ZUMA", "LAGUNA",
-            "EXYNOS 2", "EXYNOS2", "S5E99", "EXYNOS990", "EXYNOS982",
+            "EXYNOS 2", "EXYNOS2", "S5E99", "XCLIPSE 9", "EXYNOS990", "EXYNOS982",
             "KIRIN 9", "KIRIN9"
         )
         if (flagshipPatterns.any { raw.contains(it) }) return SocTier.FLAGSHIP
@@ -207,7 +252,7 @@ object DeviceHardwareProfiler {
         val upperMidPatterns = listOf(
             "SM7", "7 GEN", "7+ GEN", "7S GEN", "778G", "782G", "SM6450", "SM6375", "6 GEN", "6S GEN",
             "MT689", "MT688", "MT687", "MT685", "MT683", "DIMENSITY 8", "DIMENSITY 7", "DIMENSITY 6",
-            "S5E8855", "S5E8845", "S5E8835", "S5E8825", "EXYNOS 15", "EXYNOS 14", "EXYNOS 13", "EXYNOS 12",
+            "S5E8865", "EXYNOS 16", "EXYNOS16", "S5E8855", "S5E8845", "S5E8835", "S5E8825", "EXYNOS 15", "EXYNOS 14", "EXYNOS 13", "EXYNOS 12",
             "EXYNOS15", "EXYNOS14", "EXYNOS13", "EXYNOS12",
             "UMS9620", "T820", "T770", "T760"
         )
@@ -220,7 +265,7 @@ object DeviceHardwareProfiler {
             "G81", "G80", "G70", "G37", "G36", "G35", "G25", "P95", "P90", "P70", "P65", "P60",
             "P35", "P25", "P23", "P22", "P20", "MT67",
             "UNISOC", "SPREADTRUM", "UMS9", "SC98", "T603", "T606", "T610", "T612", "T615", "T616", "T618", "T620",
-            "SM4", "4 GEN", "SM6225", "SM6115", "SM6125", "BENGAL", "KHAJE", "EXYNOS 850", "EXYNOS 1330"
+            "SM4", "4 GEN", "SM6225", "SM6115", "SM6125", "BENGAL", "KHAJE", "EXYNOS 850", "EXYNOS 1330", "S5E8535", "S5E3830"
         )
         if (entryPatterns.any { raw.contains(it) }) return SocTier.ENTRY
 

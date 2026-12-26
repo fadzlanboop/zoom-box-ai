@@ -197,7 +197,9 @@ data class LevelState(
     val sensorSource: String = "Gyro",
     val orientationSnapDeg: Int = 0,
     val isHandSteady: Boolean = true,
-    val shakeLevel: Float = 0f
+    val shakeLevel: Float = 0f,
+    val yawRateDegPerSec: Float = 0f,
+    val pitchRateDegPerSec: Float = 0f
 )
 
 /**
