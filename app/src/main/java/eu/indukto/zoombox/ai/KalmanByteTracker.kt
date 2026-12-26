@@ -101,6 +101,12 @@ class KalmanByteTracker {
 
     fun isInitialized(): Boolean = initialized
 
+    fun seedLockedClass(classId: Int) {
+        if (classId >= 0) lockedClassId = classId
+    }
+
+    fun getLockedClassId(): Int = lockedClassId
+
     fun currentState(): StateSnapshot = StateSnapshot(cx, cy, w, h, vx, vy, missedFrames)
 
     fun predict(nowNs: Long = System.nanoTime()): StateSnapshot {
@@ -155,14 +161,14 @@ class KalmanByteTracker {
             else if (d.score >= 0.16f) lowDet.add(d)
         }
 
-        // Stage 1: High-confidence strict match
+        // Stage 1: High-confidence match (wider pan tolerance for class-locked YOLO targets, strict for ML Kit)
         val stage1 = findBestCandidate(
             candidates = highDet,
-            minIoU = 0.22f,
-            maxCenterDist = 0.15f,
-            maxSizeRatio = 1.85f,
-            maxColorErr = 0.24f,
-            minTotalScore = 0.35f,
+            minIoU = 0.18f,
+            maxCenterDist = 0.22f,
+            maxSizeRatio = 1.90f,
+            maxColorErr = 0.25f,
+            minTotalScore = 0.30f,
             colorErrorFn = colorErrorFn
         )
         if (stage1 != null) return stage1
@@ -198,16 +204,26 @@ class KalmanByteTracker {
         var bestScore = Float.NEGATIVE_INFINITY
 
         for (d in candidates) {
-            // ML Kit generic detector in indoor rooms is stricter to prevent pillar/table jumps
-            val reqIoU = if (d.source == Source.MLKIT) max(minIoU, 0.34f) else minIoU
+            val isLockedYolo = d.source == Source.YOLO && lockedClassId >= 0 && d.classId == lockedClassId
+            // ML Kit generic detector in indoor rooms is stricter to prevent pillar/table jumps;
+            // class-locked YOLO gets wider fast-pan tolerance so moving the phone never drops the subject.
+            val reqIoU = when {
+                d.source == Source.MLKIT -> max(minIoU, 0.34f)
+                isLockedYolo -> min(minIoU, 0.08f)
+                else -> minIoU
+            }
+            val reqDist = when {
+                d.source == Source.MLKIT -> min(maxCenterDist, 0.14f)
+                isLockedYolo -> max(maxCenterDist, 0.28f)
+                else -> maxCenterDist
+            }
             val reqColor = if (d.source == Source.MLKIT) min(maxColorErr, 0.20f) else maxColorErr
 
             val iou = computeIoU(predL, predT, predR, predB, d.left, d.top, d.right, d.bottom)
             val dist = hypot((d.centerX - cx).toDouble(), (d.centerY - cy).toDouble()).toFloat()
 
-            // BOTH spatial overlap AND proximity must be reasonable — never accept IoU == 0 jumps!
-            if (iou < reqIoU && dist > maxCenterDist * 0.65f) continue
-            if (dist > maxCenterDist) continue
+            if (iou < reqIoU && dist > reqDist * 0.72f) continue
+            if (dist > reqDist) continue
 
             // Strict size ratio gate: a small TV cannot suddenly become a giant table/pillar
             val ratioW = max(d.width, w) / min(d.width, w).coerceAtLeast(0.04f)
@@ -306,6 +322,68 @@ class KalmanByteTracker {
      * When no detection passes strict verification, freeze cleanly at last locked position
      * instead of drifting or jumping onto background distractors.
      */
+    /**
+     * Stage 3: Global Neural Re-Acquisition (v3.8.5).
+     * When fast camera panning leaves the box behind (e.g. stuck near an edge/corner)
+     * and the locked subject re-enters the viewfinder elsewhere, re-lock cleanly using
+     * YOLO class identity + immutable origin appearance verification.
+     * NEVER accepts ML Kit generic boxes so it cannot jump to background pillars/tables.
+     */
+    fun reacquireGlobal(
+        yoloDetections: List<Detection>,
+        colorErrorFn: (Detection) -> Float
+    ): Detection? {
+        if (!initialized || yoloDetections.isEmpty()) return null
+        var best: Detection? = null
+        var bestScore = Float.NEGATIVE_INFINITY
+        for (d in yoloDetections) {
+            if (d.source != Source.YOLO) continue
+            if (d.width > 0.82f || d.height > 0.82f) continue
+            if (lockedClassId >= 0) {
+                if (d.classId != lockedClassId) continue
+                if (d.score < 0.36f) continue
+            } else {
+                if (d.score < 0.50f) continue
+            }
+            val ratioW = max(d.width, w) / min(d.width, w).coerceAtLeast(0.04f)
+            val ratioH = max(d.height, h) / min(d.height, h).coerceAtLeast(0.04f)
+            val maxRatio = if (lockedClassId >= 0) 2.25f else 1.75f
+            if (ratioW > maxRatio || ratioH > maxRatio) continue
+
+            val colorErr = colorErrorFn(d)
+            val maxColor = if (lockedClassId >= 0) 0.27f else 0.19f
+            if (colorErr > maxColor) continue
+
+            val sizePenalty = ((ratioW - 1f) + (ratioH - 1f)) * 0.16f
+            val total = d.score * 1.10f + (0.30f - colorErr).coerceIn(0f, 0.30f) * 1.60f - sizePenalty
+            if (total > bestScore) {
+                bestScore = total
+                best = d
+            }
+        }
+        return best
+    }
+
+    /**
+     * Smoothly snaps tracker back onto a globally re-acquired target without velocity overshoot.
+     */
+    fun snapReacquire(det: Detection, nowNs: Long = System.nanoTime()): StateSnapshot {
+        cx = (cx * 0.25f + det.centerX * 0.75f).coerceIn(0.05f, 0.95f)
+        cy = (cy * 0.25f + det.centerY * 0.75f).coerceIn(0.05f, 0.95f)
+        w = (w * 0.45f + det.width * 0.55f).coerceIn(0.10f, 0.76f)
+        h = (h * 0.45f + det.height * 0.55f).coerceIn(0.10f, 0.78f)
+        vx = 0f
+        vy = 0f
+        vw = 0f
+        vh = 0f
+        pPos = 0.03f
+        pVel = 0.12f
+        lastTimestampNs = nowNs
+        missedFrames = 0
+        if (det.classId >= 0) lockedClassId = det.classId
+        return currentState()
+    }
+
     fun recordMissHold(): StateSnapshot {
         missedFrames++
         vx = 0f

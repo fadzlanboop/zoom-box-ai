@@ -469,6 +469,7 @@ private fun BoxScope.ZoomBoxOverlay(
     parentWidth: Dp,
     parentHeight: Dp,
     showFocalLabel: Boolean = true,
+    suppressZoomBox: Boolean = false,
     controlAngle: Float = 0f,
     onAnimatedFraction: (Float) -> Unit
 ) {
@@ -498,7 +499,7 @@ private fun BoxScope.ZoomBoxOverlay(
     // leaf.
     SideEffect { onAnimatedFraction(animatedBoxWidthFraction) }
 
-    val showZoomBox = selectedLensRole == LensRole.PRIMARY && animatedBoxWidthFraction < 0.99f
+    val showZoomBox = !suppressZoomBox && selectedLensRole == LensRole.PRIMARY && animatedBoxWidthFraction < 0.99f
 
     // Hoisted out of the draw blocks: density lookups and Color allocations
     // run once per input change instead of on every animation frame.
@@ -2268,6 +2269,7 @@ private fun LiveViewfinderPreview(
     flingEnabled: Boolean,
     zoomEnabled: Boolean,
     activeLut: CubeLut?,
+    aiLiveHardwareZoom: Float = 1.0f,
     onImageCapture: (ImageCapture) -> Unit,
     onFlingFired: (direction: Int) -> Unit,
     onZoomTick: () -> Unit,
@@ -2427,6 +2429,7 @@ private fun LiveViewfinderPreview(
         renderParams = previewRenderParams,
         activeLut = activeLut,
         useFilteredPreview = routeFiltered,
+        aiLiveHardwareZoom = aiLiveHardwareZoom,
         onZoomChanged = { viewModel.setZoom(it) },
         onZoomTick = onZoomTick,
         onZoomOvershoot = onZoomOvershoot,
@@ -2888,9 +2891,10 @@ fun CameraActiveScreen(
                                 if (aiFramingState.soundFxEnabled) {
                                     aiScope.launch { AiSoundFx.playTick() }
                                 }
-                                if (aiFramingState.autoZoomEnabled && !isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
-                                    // Always enforce >= 1.25x (~29mm) so the signature white ZoomBox frame is ALWAYS visible on AI Guide / AI Object
-                                    runCatching { viewModel.setZoom(anchoredFraming.suggestedZoom.coerceIn(1.25f, 4.2f)) }
+                                // Cinematic AI Compose flow (reference video): stay at 1.0x while user aims at the
+                                // colored ring, then trigger the glowing crop-frame -> smooth full-viewfinder auto-zoom on LOCK!
+                                if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
+                                    runCatching { viewModel.setZoom(1.0f) }
                                 }
                                 aiFramingState = aiFramingState.copy(
                                     stage = AiFlowStage.ALIGN_CAMERA,
@@ -2920,9 +2924,42 @@ fun CameraActiveScreen(
         }
         val triggerAiAnalyze: () -> Unit = { runAiAnalyze(null) }
 
-        // Live ~18Hz hybrid neural (ML Kit) + visual subject & distance-scale tracking
+        // Smooth cinematic hardware zoom driver for AI Compose LOCKED stage:
+        // 0..280ms holds 1.0x so the glowing crop box preview is clearly visible (ref 00:03),
+        // then smoothly zooms hardware preview from 1.0x -> targetZoom over 380ms (ref 00:04).
+        var aiLiveHardwareZoom by remember { mutableStateOf(1.0f) }
+        val liveDigitalZoom by viewModel.digitalZoomRatio.collectAsState()
+        LaunchedEffect(aiFramingState.stage, aiFramingState.showBoxOverlay, liveDigitalZoom, aiFramingState.autoZoomEnabled) {
+            val shouldHwZoom = aiFramingState.stage == AiFlowStage.LOCKED &&
+                aiFramingState.showBoxOverlay &&
+                aiFramingState.autoZoomEnabled &&
+                !isFrontCamera &&
+                selectedLensRole == LensRole.PRIMARY
+            if (!shouldHwZoom) {
+                aiLiveHardwareZoom = 1.0f
+                return@LaunchedEffect
+            }
+            val targetZ = liveDigitalZoom.coerceIn(1.25f, 4.5f)
+            val startZ = aiLiveHardwareZoom
+            if (startZ <= 1.02f) {
+                // Brief 280ms glowing crop-frame preview before expanding into full zoomed viewfinder
+                kotlinx.coroutines.delay(280L)
+            }
+            val steps = 22
+            for (step in 1..steps) {
+                val t = step.toFloat() / steps.toFloat()
+                // Cubic ease-out for silky camera lens zoom feel
+                val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+                aiLiveHardwareZoom = startZ + (targetZ - startZ) * eased
+                kotlinx.coroutines.delay(16L)
+            }
+            aiLiveHardwareZoom = targetZ
+        }
+
+        // Live subject tracker runs ONLY during ALIGN_CAMERA to help guide the colored ring;
+        // once LOCKED, viewfinder stays 100% clean and zoomed without any tracking box distraction.
         LaunchedEffect(aiFramingState.stage, aiFramingState.result) {
-            if (aiFramingState.stage != AiFlowStage.ALIGN_CAMERA && aiFramingState.stage != AiFlowStage.LOCKED) {
+            if (aiFramingState.stage != AiFlowStage.ALIGN_CAMERA) {
                 return@LaunchedEffect
             }
             val initialAiZoom = viewModel.digitalZoomRatio.value.coerceIn(1.25f, 4.2f)
@@ -3014,6 +3051,7 @@ fun CameraActiveScreen(
             zoomEnabled = !(showExpSlider || showTempSlider) &&
                 !isFrontCamera && selectedLensRole == LensRole.PRIMARY,
             activeLut = previewLut,
+            aiLiveHardwareZoom = aiLiveHardwareZoom,
             onImageCapture = { activeImageCapture = it },
             onCameraReady = { activeCamera = it },
             onFlingFired = { direction ->
@@ -3084,6 +3122,7 @@ fun CameraActiveScreen(
             vfHeight = vfHeight,
             aspectRatio = aspectRatio,
             showFocalLabel = aiFramingState.stage == AiFlowStage.IDLE && aiFramingState.successToast == null,
+            suppressZoomBox = aiFramingState.stage == AiFlowStage.LOCKED && aiFramingState.showBoxOverlay && aiFramingState.autoZoomEnabled,
             gridAlpha = gridAlpha,
             parentWidth = totalWidth,
             parentHeight = totalHeight,
@@ -3217,9 +3256,14 @@ fun CameraActiveScreen(
                 }
             },
             onDismissBox = {
+                subjectTracker.reset()
+                if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
+                    runCatching { viewModel.setZoom(1.0f) }
+                }
                 aiFramingState = aiFramingState.copy(
                     stage = AiFlowStage.IDLE,
-                    showBoxOverlay = false
+                    showBoxOverlay = false,
+                    tappedPoint = null
                 )
             },
             onOpenInfo = {

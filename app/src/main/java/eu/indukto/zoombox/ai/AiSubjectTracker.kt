@@ -125,6 +125,32 @@ class AiSubjectTracker(context: Context? = null) {
         originG = gArr
         originB = bArr
         originHist = hist
+
+        // Seed locked YOLO class ID immediately on the initial frame so fast-pan global
+        // re-acquisition knows the exact subject class (e.g. cat, person, dog, tv) from frame 0.
+        val initYolo = getOrCreateYolo()?.detect(frame).orEmpty()
+        var bestClass = -1
+        var bestOverlap = 0f
+        for (d in initYolo) {
+            if (d.classId < 0 || d.score < 0.28f) continue
+            val il = max(clamped.left, d.left)
+            val it = max(clamped.top, d.top)
+            val ir = min(clamped.right, d.right)
+            val ib = min(clamped.bottom, d.bottom)
+            val inter = (ir - il).coerceAtLeast(0f) * (ib - it).coerceAtLeast(0f)
+            val areaA = (clamped.right - clamped.left).coerceAtLeast(0.01f) * (clamped.bottom - clamped.top).coerceAtLeast(0.01f)
+            val areaB = (d.right - d.left).coerceAtLeast(0.01f) * (d.bottom - d.top).coerceAtLeast(0.01f)
+            val iou = inter / (areaA + areaB - inter).coerceAtLeast(0.0001f)
+            val centerInside = d.centerX in clamped.left..clamped.right && d.centerY in clamped.top..clamped.bottom
+            val score = iou + (if (centerInside) 0.18f else 0f) + d.score * 0.10f
+            if ((iou >= 0.18f || centerInside) && score > bestOverlap) {
+                bestOverlap = score
+                bestClass = d.classId
+            }
+        }
+        if (bestClass >= 0) {
+            kalman.seedLockedClass(bestClass)
+        }
     }
 
     fun reset() {
@@ -185,6 +211,22 @@ class AiSubjectTracker(context: Context? = null) {
         } else null
         if (yoloMatch != null) {
             return applyMatchedDetection(yoloMatch, nowNs)
+        }
+
+        // ── ENGINE 1B: Global Neural Re-Acquisition (BEFORE visual patch so box never stays stuck
+        //    in a dark corner/sandal after fast panning when the real locked subject is visible again!) ──
+        if (yoloDets.isNotEmpty() && (kalman.getLockedClassId() >= 0 || predicted.missedFrames >= 3)) {
+            val reacquired = kalman.reacquireGlobal(yoloDets, colorErrorFn)
+            if (reacquired != null) {
+                val snapped = kalman.snapReacquire(reacquired, nowNs)
+                lastX = snapped.centerX
+                lastY = snapped.centerY
+                boxW = snapped.width.coerceIn(0.12f, 0.74f)
+                boxH = snapped.height.coerceIn(0.12f, 0.76f)
+                updateScaleRatio()
+                val conf = (0.78f + reacquired.score * 0.18f).coerceIn(0.75f, 0.96f)
+                return TrackResult(lastX, lastY, conf, currentScale, boxW, boxH)
+            }
         }
 
         // ── ENGINE 2: Local Visual Patch Tracker (tight ±12% search, rock-solid for small/still objects) ──
@@ -333,7 +375,7 @@ class AiSubjectTracker(context: Context? = null) {
         }
 
         val confidence = (1f - bestErr / 0.36f).coerceIn(0f, 1f)
-        if (confidence < 0.52f) return null
+        if (confidence < 0.58f) return null
 
         // Conservative multi-scale check (only resizes if clearly a much better match)
         var fittedW = boxW

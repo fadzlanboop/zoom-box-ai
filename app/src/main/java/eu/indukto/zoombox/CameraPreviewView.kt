@@ -233,6 +233,7 @@ fun CameraPreviewView(
     renderParams: RetroRenderParams = RetroRenderParams(),
     activeLut: CubeLut? = null,
     useFilteredPreview: Boolean = true,
+    aiLiveHardwareZoom: Float = 1.0f,
     onZoomChanged: (Float) -> Unit,
     onZoomTick: () -> Unit = {},
     // Visual rubber-band overshoot in zoom-ratio units (0 when settled).
@@ -748,11 +749,18 @@ fun CameraPreviewView(
         }
     }
 
-    // Keep preview at 1.0x zoom
-    LaunchedEffect(camera) {
+    // Drive real hardware/optical zoom smoothly when AI Compose is LOCKED (cinematic reference zoom),
+    // and keep preview cleanly at 1.0x in normal manual ZoomBox mode.
+    LaunchedEffect(camera, aiLiveHardwareZoom, isFrontCamera, selectedLensRole) {
         camera?.let { c ->
-            try { c.cameraControl.setZoomRatio(1.0f) }
-            catch (e: Exception) { Log.e("CameraPreviewView", "Error resetting zoom", e) }
+            val maxHw = c.cameraInfo.zoomState.value?.maxZoomRatio ?: 1.0f
+            val targetHw = if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY && aiLiveHardwareZoom > 1.01f) {
+                aiLiveHardwareZoom.coerceIn(1.0f, maxHw.coerceAtLeast(1.0f))
+            } else {
+                1.0f
+            }
+            try { c.cameraControl.setZoomRatio(targetHw) }
+            catch (e: Exception) { Log.e("CameraPreviewView", "Error applying zoom ratio $targetHw", e) }
         }
     }
 
@@ -1000,7 +1008,7 @@ fun CameraPreviewView(
 private const val GL_MOUNT_DELAY_MS = 700L
 
 /** Upper bound for holding the outgoing route's frame over a covered swap. */
-private const val GL_COVER_TIMEOUT_MS = 2_200L
+private const val GL_COVER_TIMEOUT_MS = 3_600L
 
 private fun isPreviewBitmapBlack(bmp: Bitmap?): Boolean {
     if (bmp == null || bmp.width <= 0 || bmp.height <= 0) return true
