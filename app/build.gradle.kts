@@ -12,9 +12,9 @@ android {
     applicationId = "eu.indukto.zoombox"
     minSdk = 29
     targetSdk = 36
-    val appVersionBase = "4.3.2"
+    val appVersionBase = "4.3.4"
     val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
-    versionCode = 40302 + ciRunNumber
+    versionCode = 40304 + ciRunNumber
     versionName = if (ciRunNumber > 0) "$appVersionBase-b$ciRunNumber" else appVersionBase
     ndk {
       // Drop x86/x86_64 PC-emulator binaries while keeping both 64-bit & 32-bit real Android phones

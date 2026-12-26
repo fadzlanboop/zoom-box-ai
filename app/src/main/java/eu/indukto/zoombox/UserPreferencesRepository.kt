@@ -166,7 +166,7 @@ class UserPreferencesRepository(
         val uiStyle: UiStyle = UiStyle.GLASS,
         val favoritePhotoNames: Set<String> = emptySet(),
         val polaroidFrameStyle: PolaroidFrameStyle = PolaroidFrameStyle.CLASSIC_CREAM,
-        val autoFilterMode: AutoFilterMode = AutoFilterMode.AI_ONLY,
+        val autoFilterMode: AutoFilterMode = AutoFilterMode.OFF,
         val autoSwitchTelephoto: Boolean = true,
         val aiBestShotEnabled: Boolean = true,
         val nightHdrFusionEnabled: Boolean = true

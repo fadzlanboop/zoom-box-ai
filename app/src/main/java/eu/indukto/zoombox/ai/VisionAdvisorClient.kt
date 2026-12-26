@@ -234,8 +234,10 @@ object VisionAdvisorClient {
         runCatching {
             val yolo = getOrCreateYoloPreDetector(context)
             val yoloRaw = yolo?.detect(bitmap).orEmpty()
+            val boringSurfaceIds = setOf(57, 59, 60) // couch, bed, dining table
             for (d in yoloRaw) {
-                if (d.score < 0.30f) continue
+                val minScore = if (d.classId in boringSurfaceIds) 0.48f else 0.22f
+                if (d.score < minScore) continue
                 val box = AiNormalizedBox(
                     top = d.top.coerceIn(0.01f, 0.99f),
                     left = d.left.coerceIn(0.01f, 0.99f),
@@ -272,17 +274,295 @@ object VisionAdvisorClient {
             }
         }
 
-        return combined.sortedByDescending { det ->
+        // 3. On-Device Visual Salience Hero Hunter (v4.3.3):
+        // Spots vivid/high-contrast isolated objects COCO-80 lacks (desk fans, figurines, lamps, decor)
+        // while ignoring flat foreground surfaces (beds, tables, floors, plain walls).
+        val nonSurfaceCount = combined.count { !isBoringBackgroundSurface(it.label, it.box) }
+        if (nonSurfaceCount < 2) {
+            val salientHero = findSalientHeroDetection(bitmap, isIndonesian)
+            if (salientHero != null) {
+                val overlapsHero = combined.any {
+                    !isBoringBackgroundSurface(it.label, it.box) && computeBoxIoU(it.box, salientHero.box) >= 0.38f
+                }
+                if (!overlapsHero) combined.add(salientHero)
+            }
+        }
+        // 4. Minimalist Framed Wall Art / Poster Hunter (v4.3.4):
+        // Detects isolated high-contrast monochrome posters/wall frames surrounded by clean negative space.
+        if (combined.count { !isBoringBackgroundSurface(it.label, it.box) } < 3) {
+            val framedArt = findFramedArtHeroDetection(bitmap, isIndonesian)
+            if (framedArt != null) {
+                val overlapsArt = combined.any {
+                    !isBoringBackgroundSurface(it.label, it.box) && computeBoxIoU(it.box, framedArt.box) >= 0.35f
+                }
+                if (!overlapsArt) combined.add(framedArt)
+            }
+        }
+
+        // Drop boring foreground/background surfaces (bed/kasur, empty table, couch, wall, floor)
+        // whenever the user did NOT explicitly tap them and a real photogenic hero exists!
+        val filtered = if (focusX == null) {
+            val realHeroes = combined.filter { !isBoringBackgroundSurface(it.label, it.box) }
+            if (realHeroes.isNotEmpty()) realHeroes else combined
+        } else {
+            combined
+        }
+
+        return filtered.sortedByDescending { det ->
+            val isBoring = isBoringBackgroundSurface(det.label, det.box)
             val tapBonus = if (focusX != null && focusY != null) {
                 val inside = focusX in det.box.left..det.box.right && focusY in det.box.top..det.box.bottom
                 val dist = abs(det.box.centerX - focusX) + abs(det.box.centerY - focusY)
-                (if (inside) 2.0f else 0f) - dist * 1.4f
+                (if (inside) 2.2f else 0f) - dist * 1.4f
             } else 0f
             val cxDist = abs(det.box.centerX - 0.5f) + abs(det.box.centerY - 0.5f)
-            val areaScore = (det.box.width * det.box.height).coerceAtMost(0.45f)
-            val personBonus = if (det.isPerson) 0.18f else 0f
-            tapBonus + personBonus + det.confidence * 0.55f + areaScore * 0.85f - cxDist * 0.22f
+            val area = det.box.width * det.box.height
+            // Reward crisp hero proportions (6%..28% of frame); penalize giant flat foreground surfaces (>40%)
+            val heroAreaScore = when {
+                area in 0.05f..0.28f -> 0.38f
+                area in 0.28f..0.42f -> 0.22f
+                else -> 0.06f
+            }
+            val personBonus = if (det.isPerson) 0.24f else 0f
+            val boringPenalty = if (isBoring && tapBonus <= 0f) -1.80f else 0f
+            tapBonus + personBonus + boringPenalty + det.confidence * 0.65f + heroAreaScore - cxDist * 0.16f
         }.take(3)
+    }
+
+    /**
+     * Identifies flat foreground/background room surfaces (bed/kasur, table/meja, couch, floor, wall)
+     * that photographers shoot OVER rather than intending to photograph as the main hero (v4.3.3).
+     */
+    private fun isBoringBackgroundSurface(label: String, box: AiNormalizedBox): Boolean {
+        val low = label.lowercase(Locale.US)
+        val isSurfaceWord = low in setOf(
+            "bed", "kasur", "ranjang", "dining table", "table", "meja", "couch", "sofa",
+            "bench", "bangku", "floor", "lantai", "wall", "dinding", "tembok",
+            "ceiling", "carpet", "rug", "mattress", "blanket", "pillow", "sheet"
+        ) || low.contains("bed") || low.contains("kasur") || low.contains("table") || low.contains("couch")
+        if (!isSurfaceWord) return false
+        val area = box.width * box.height
+        return box.bottom >= 0.84f || area >= 0.22f || box.width >= 0.60f
+    }
+
+    /**
+     * Fast (<4ms) 48x48 Visual Salience + Chroma-Pop Hero Hunter (v4.3.3).
+     * Finds vivid, high-contrast isolated objects in the upper/mid frame (e.g., red character fan,
+     * figurine, lamp, flower, mug, wall art) that COCO-80 lacks while suppressing the bottom bed/floor strip.
+     */
+    private fun findSalientHeroDetection(bitmap: Bitmap, isIndonesian: Boolean): LocalMlDetection? {
+        return runCatching {
+            val gW = 48
+            val gH = 48
+            val scaled = Bitmap.createScaledBitmap(bitmap, gW, gH, true)
+            val pixels = IntArray(gW * gH)
+            scaled.getPixels(pixels, 0, gW, 0, 0, gW, gH)
+            if (scaled !== bitmap) scaled.recycle()
+
+            var sumR = 0f
+            var sumG = 0f
+            var sumB = 0f
+            val topRows = (gH * 0.75f).toInt().coerceAtLeast(1)
+            val topCount = (topRows * gW).toFloat()
+            for (y in 0 until topRows) {
+                val rowOff = y * gW
+                for (x in 0 until gW) {
+                    val c = pixels[rowOff + x]
+                    sumR += ((c shr 16) and 0xFF)
+                    sumG += ((c shr 8) and 0xFF)
+                    sumB += (c and 0xFF)
+                }
+            }
+            val meanR = sumR / topCount
+            val meanG = sumG / topCount
+            val meanB = sumB / topCount
+
+            val luma = FloatArray(gW * gH)
+            for (i in pixels.indices) {
+                val c = pixels[i]
+                luma[i] = (((c shr 16) and 0xFF) * 0.299f + ((c shr 8) and 0xFF) * 0.587f + (c and 0xFF) * 0.114f) / 255f
+            }
+
+            val sal = FloatArray(gW * gH)
+            for (y in 1 until gH - 1) {
+                val rowOff = y * gW
+                val yFrac = y.toFloat() / gH.toFloat()
+                for (x in 1 until gW - 1) {
+                    val idx = rowOff + x
+                    val c = pixels[idx]
+                    val r = ((c shr 16) and 0xFF).toFloat()
+                    val g = ((c shr 8) and 0xFF).toFloat()
+                    val b = (c and 0xFF).toFloat()
+                    val maxRgb = maxOf(r, maxOf(g, b))
+                    val minRgb = minOf(r, minOf(g, b))
+                    val chroma = (maxRgb - minRgb) / 255f
+                    val colorPop = (abs(r - meanR) + abs(g - meanG) + abs(b - meanB)) / 380f
+                    val gx = abs(luma[idx + 1] - luma[idx - 1])
+                    val gy = abs(luma[idx + gW] - luma[idx - gW])
+                    val edge = ((gx + gy) * 1.4f).coerceAtMost(1f)
+                    var v = if (chroma < 0.08f && edge < 0.08f) 0f else (chroma * 1.45f + colorPop * 1.25f + edge * 1.05f)
+                    // Strongly suppress bottom foreground bed/table/floor strip
+                    if (yFrac > 0.70f) v *= 0.15f
+                    sal[idx] = v
+                }
+            }
+
+            var bestScore = -1f
+            var bestBox: AiNormalizedBox? = null
+            val winSizes = arrayOf(Pair(0.20f, 0.22f), Pair(0.26f, 0.28f))
+            for ((wf, hf) in winSizes) {
+                val ww = (wf * gW).toInt().coerceAtLeast(4)
+                val hh = (hf * gH).toInt().coerceAtLeast(4)
+                val yStart = (0.08f * gH).toInt()
+                val yEnd = ((0.74f * gH).toInt() - hh).coerceAtLeast(yStart)
+                val xStart = (0.04f * gW).toInt()
+                val xEnd = (gW - ww).coerceAtLeast(xStart)
+                var y0 = yStart
+                while (y0 <= yEnd) {
+                    var x0 = xStart
+                    while (x0 <= xEnd) {
+                        var acc = 0f
+                        for (yy in y0 until y0 + hh) {
+                            val rOff = yy * gW
+                            for (xx in x0 until x0 + ww) acc += sal[rOff + xx]
+                        }
+                        val avg = acc / (ww * hh).toFloat()
+                        if (avg > bestScore) {
+                            bestScore = avg
+                            bestBox = AiNormalizedBox(
+                                top = (y0.toFloat() / gH.toFloat()).coerceIn(0.05f, 0.72f),
+                                left = (x0.toFloat() / gW.toFloat()).coerceIn(0.03f, 0.80f),
+                                bottom = ((y0 + hh).toFloat() / gH.toFloat()).coerceIn(0.18f, 0.82f),
+                                right = ((x0 + ww).toFloat() / gW.toFloat()).coerceIn(0.18f, 0.98f)
+                            ).clamped()
+                        }
+                        x0 += 2
+                    }
+                    y0 += 2
+                }
+            }
+
+            if (bestBox != null && bestScore >= 0.44f) {
+                LocalMlDetection(
+                    label = if (isIndonesian) "Objek Menarik" else "Hero Subject",
+                    box = bestBox,
+                    confidence = (0.72f + (bestScore * 0.12f)).coerceIn(0.75f, 0.94f),
+                    isPerson = false
+                )
+            } else null
+        }.getOrNull()
+    }
+
+    /**
+     * Fast (<3ms) 48x48 Isolated Framed Art / Minimalist Poster Hunter (v4.3.4).
+     * Spots high-contrast monochrome wall posters/frames surrounded by clean negative space
+     * in the upper/mid frame (y = 0.08..0.58), completely ignoring busy bed sheets below.
+     */
+    private fun findFramedArtHeroDetection(bitmap: Bitmap, isIndonesian: Boolean): LocalMlDetection? {
+        return runCatching {
+            val gW = 48
+            val gH = 48
+            val scaled = Bitmap.createScaledBitmap(bitmap, gW, gH, true)
+            val pixels = IntArray(gW * gH)
+            scaled.getPixels(pixels, 0, gW, 0, 0, gW, gH)
+            if (scaled !== bitmap) scaled.recycle()
+
+            val luma = FloatArray(gW * gH)
+            for (i in pixels.indices) {
+                val c = pixels[i]
+                luma[i] = (((c shr 16) and 0xFF) * 0.299f + ((c shr 8) and 0xFF) * 0.587f + (c and 0xFF) * 0.114f) / 255f
+            }
+            val edge = FloatArray(gW * gH)
+            for (y in 1 until gH - 1) {
+                val rOff = y * gW
+                for (x in 1 until gW - 1) {
+                    val idx = rOff + x
+                    edge[idx] = ((abs(luma[idx + 1] - luma[idx - 1]) + abs(luma[idx + gW] - luma[idx - gW])) * 1.5f).coerceAtMost(1f)
+                }
+            }
+
+            var bestScore = -1f
+            var bestBox: AiNormalizedBox? = null
+            val winSizes = arrayOf(Pair(0.14f, 0.18f), Pair(0.18f, 0.22f))
+            for ((wf, hf) in winSizes) {
+                val ww = (wf * gW).toInt().coerceAtLeast(4)
+                val hh = (hf * gH).toInt().coerceAtLeast(5)
+                val yStart = (0.08f * gH).toInt()
+                val yEnd = ((0.58f * gH).toInt() - hh).coerceAtLeast(yStart)
+                val xStart = (0.08f * gW).toInt()
+                val xEnd = ((0.92f * gW).toInt() - ww).coerceAtLeast(xStart)
+                var y0 = yStart
+                while (y0 <= yEnd) {
+                    var x0 = xStart
+                    while (x0 <= xEnd) {
+                        var sumE = 0f
+                        var sumL = 0f
+                        var sumL2 = 0f
+                        val inCnt = (ww * hh).toFloat()
+                        for (yy in y0 until y0 + hh) {
+                            val rOff = yy * gW
+                            for (xx in x0 until x0 + ww) {
+                                val i = rOff + xx
+                                sumE += edge[i]
+                                val lv = luma[i]
+                                sumL += lv
+                                sumL2 += lv * lv
+                            }
+                        }
+                        val innerE = sumE / inCnt
+                        val meanL = sumL / inCnt
+                        val innerStd = kotlin.math.sqrt((sumL2 / inCnt - meanL * meanL).coerceAtLeast(0f))
+
+                        val ry0 = (y0 - 3).coerceAtLeast(1)
+                        val ry1 = (y0 + hh + 3).coerceAtMost(gH - 1)
+                        val rx0 = (x0 - 3).coerceAtLeast(1)
+                        val rx1 = (x0 + ww + 3).coerceAtMost(gW - 1)
+                        var sE = 0f
+                        var sL = 0f
+                        var sL2 = 0f
+                        var sCnt = 0
+                        for (yy in ry0 until ry1) {
+                            val rOff = yy * gW
+                            for (xx in rx0 until rx1) {
+                                if (yy in y0 until (y0 + hh) && xx in x0 until (x0 + ww)) continue
+                                val i = rOff + xx
+                                sE += edge[i]
+                                val lv = luma[i]
+                                sL += lv
+                                sL2 += lv * lv
+                                sCnt++
+                            }
+                        }
+                        if (sCnt > 0) {
+                            val surE = sE / sCnt
+                            val surMean = sL / sCnt
+                            val surStd = kotlin.math.sqrt((sL2 / sCnt - surMean * surMean).coerceAtLeast(0f))
+                            val cleanSurround = (1f - (surE * 2.4f + surStd * 2.2f)).coerceIn(0f, 1f)
+                            val score = (innerE * 1.2f + innerStd * 1.6f) * (0.25f + 0.95f * cleanSurround)
+                            if (cleanSurround >= 0.45f && score > bestScore) {
+                                bestScore = score
+                                bestBox = AiNormalizedBox(
+                                    top = (y0.toFloat() / gH.toFloat()).coerceIn(0.05f, 0.56f),
+                                    left = (x0.toFloat() / gW.toFloat()).coerceIn(0.05f, 0.82f),
+                                    bottom = ((y0 + hh).toFloat() / gH.toFloat()).coerceIn(0.18f, 0.66f),
+                                    right = ((x0 + ww).toFloat() / gW.toFloat()).coerceIn(0.18f, 0.95f)
+                                ).clamped()
+                            }
+                        }
+                        x0 += 2
+                    }
+                    y0 += 2
+                }
+            }
+            if (bestBox != null && bestScore >= 0.46f) {
+                LocalMlDetection(
+                    label = if (isIndonesian) "Poster / Bingkai" else "Framed Art",
+                    box = bestBox,
+                    confidence = (0.74f + bestScore * 0.14f).coerceIn(0.76f, 0.93f),
+                    isPerson = false
+                )
+            } else null
+        }.getOrNull()
     }
 
     private fun getOrCreateSingleImageMlDetector(): ObjectDetector? {
@@ -471,7 +751,7 @@ object VisionAdvisorClient {
         return "Pro photographer AI (z=${zStr}x,23mm,$orientTag,$intentTag,$lightTags,$pitchTag).$taste$focusTag$lookaheadTag$mlTag$motionTag$compareTag " +
             "Rules: " +
             "1)TAP_LABEL_STRICT & FULL_FRAME_HERO: If USER_TAP is given, name subjects[0] as the EXACT physical object directly under the tap point (e.g., tissue box, mug, flower) — NEVER substitute an adjacent jar/object!  Scan the ENTIRE frame (left third, center, right third, upper/lower)—NEVER lazily default to dead-center! Predict what caught the photographer's eye (gazebo/pendopo, house, roof, doorway, person, pet, vehicle, bench, flower, landmark, café, reflection) OVER empty gaps. NEVER slice a hero at the edge; frame cleanly on RULE_OF_THIRDS (0.33/0.67) or CENTER_DOMINANT (0.50,0.50). Never force Golden Ratio. " +
-            "2)TANGIBLE_SUBJECT_FIRST (NO EMPTY SKY): NEVER pick plain sky/ordinary clouds when physical objects exist. Place horizon/treeline at y=0.35..0.52. " +
+            "2)TANGIBLE_HERO_ONLY (NO BORING SURFACES OR EMPTY SKY): NEVER pick flat foreground/background surfaces (bed/mattress/sheet, empty table, plain wall, floor, ceiling) as subjects[0] when ANY distinctive physical object (fan, figurine, lamp, flower, mug, art, electronics, pet, person, landmark) exists! NEVER pick plain sky/ordinary clouds when physical objects exist. Place horizon/treeline at y=0.35..0.52. " +
             "3)DUAL_TRACK_HIDDEN_GEM (PHOTOGRAPHER'S EYE): Return 2 distinct subjects in subjects[] whenever possible: subjects[0] (isHiddenGem=false) = the obvious Main Hero the user expects; subjects[1] (isHiddenGem=true, center >=16% away from subjects[0]) = an OUT-OF-THE-BOX Hidden Gem angle humans usually miss (natural frame-in-frame through leaves/arch, light-and-shadow geometry, 48-75mm micro-detail isolation, reflection, or unexpected foreground-background layering) with a crisp 2-4 word hiddenGemHook! " +
             "4)PRO_BRAIN: Dual-layer foreground+landmark (1.8-3.2x); natural frame-in-frame. Zoom>=1.25x always (never 1.0x). angleTip: 1 crisp move + clutter removed. Return 2-3 varied angles per subject. " +
             "Reply ONLY minified JSON in $lang: " +
@@ -567,15 +847,18 @@ object VisionAdvisorClient {
         bitmap: Bitmap,
         context: Context?,
         isIndonesian: Boolean,
-        directorPreset: AiDirectorPreset = AiDirectorPreset.AUTO
+        directorPreset: AiDirectorPreset = AiDirectorPreset.AUTO,
+        cycleSlot: Int = 0
     ): AiLiveScoutCandidate? {
         if (bitmap.isRecycled || bitmap.width < 32 || bitmap.height < 32) return null
         return runCatching {
             val lighting = analyzeLightingAndGaps(bitmap)
             val localDets = detectLocalSubjectsHybrid(bitmap, context, isIndonesian, null, null)
+            val nonBoringDets = localDets.filter { !isBoringBackgroundSurface(it.label, it.box) }
+            val activePool = if (nonBoringDets.isNotEmpty()) nonBoringDets else localDets
             val topDet = when (directorPreset) {
-                AiDirectorPreset.PORTRAIT -> localDets.firstOrNull { it.isPerson } ?: localDets.firstOrNull()
-                else -> localDets.firstOrNull()
+                AiDirectorPreset.PORTRAIT -> activePool.firstOrNull { it.isPerson } ?: activePool.firstOrNull()
+                else -> if (activePool.size > 1) activePool[cycleSlot.coerceAtLeast(0) % min(activePool.size, 2)] else activePool.firstOrNull()
             }
             val rawBox = topDet?.box ?: findBestPhotogenicSubCrop(bitmap)
             val safeBox = guardAgainstEmptySkyBox(bitmap, rawBox, lighting)
@@ -2910,14 +3193,16 @@ object VisionAdvisorClient {
                     val onBorder = (y <= y0 + 1 || y >= y1 - 2)
                     val uy = (y - y0) / spanY
                     val nearThirdY = abs(uy - 0.333f) <= 0.12f || abs(uy - 0.667f) <= 0.12f
+                    // Suppress bottom-28% foreground bed/floor/table strip so Bingkai Alami never locks onto a bed!
+                    val fgWeight = if (y.toFloat() / gh.toFloat() > 0.72f) 0.20f else 1.0f
                     for (x in x0 until x1) {
                         val idx = y * gw + x
                         val lu = luma[idx]
-                        val ed = edge[idx]
-                        val sa = sat[idx]
+                        val ed = edge[idx] * fgWeight
+                        val sa = sat[idx] * fgWeight
                         sumEdge += ed
-                        sumStruct += structVh[idx]
-                        sumNovelty += colorNovelty[idx]
+                        sumStruct += structVh[idx] * fgWeight
+                        sumNovelty += colorNovelty[idx] * fgWeight
                         sumSat += sa
                         sumLuma += lu
                         sumWarmGlow += warmGlow[idx]

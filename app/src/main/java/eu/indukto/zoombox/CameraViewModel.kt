@@ -394,7 +394,7 @@ class CameraViewModel @JvmOverloads constructor(
     private val _polaroidFrameStyle = MutableStateFlow(PolaroidFrameStyle.CLASSIC_CREAM)
     val polaroidFrameStyle: StateFlow<PolaroidFrameStyle> = _polaroidFrameStyle.asStateFlow()
 
-    private val _autoFilterMode = MutableStateFlow(AutoFilterMode.AI_ONLY)
+    private val _autoFilterMode = MutableStateFlow(AutoFilterMode.OFF)
     val autoFilterMode: StateFlow<AutoFilterMode> = _autoFilterMode.asStateFlow()
 
     private val _autoSwitchTelephoto = MutableStateFlow(true)
@@ -1503,7 +1503,7 @@ class CameraViewModel @JvmOverloads constructor(
         _flashMode.value = 2
         _showGalleryFrame.value = true
         _polaroidFrameStyle.value = PolaroidFrameStyle.CLASSIC_CREAM
-        _autoFilterMode.value = AutoFilterMode.AI_ONLY
+        _autoFilterMode.value = AutoFilterMode.OFF
         _autoSwitchTelephoto.value = true
         _aiBestShotEnabled.value = true
         _nightHdrFusionEnabled.value = true
@@ -1525,7 +1525,7 @@ class CameraViewModel @JvmOverloads constructor(
             prefsRepo.saveFlashMode(2)
             prefsRepo.saveGalleryFrame(true)
             prefsRepo.savePolaroidFrameStyle(PolaroidFrameStyle.CLASSIC_CREAM)
-            prefsRepo.saveAutoFilterMode(AutoFilterMode.AI_ONLY)
+            prefsRepo.saveAutoFilterMode(AutoFilterMode.OFF)
             prefsRepo.saveAutoSwitchTelephoto(true)
             prefsRepo.saveAiBestShotEnabled(true)
             prefsRepo.saveNightHdrFusionEnabled(true)

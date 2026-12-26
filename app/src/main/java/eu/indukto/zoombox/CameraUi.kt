@@ -3318,48 +3318,78 @@ fun CameraActiveScreen(
             if (selectedPhoto != null || showPresetPicker || showFeatureHubSheet) return@LaunchedEffect
             var pendingLook: String? = null
             var pendingStreak = 0
-            kotlinx.coroutines.delay(900L)
+            var lastScoutYaw = Float.NaN
+            var lastScoutPitch = Float.NaN
+            var lastScoutMs = 0L
+            var scoutCycleIdx = 0
+            var lastCycleBumpMs = 0L
+            kotlinx.coroutines.delay(650L)
             while (true) {
-                val snap = withContext(Dispatchers.Main) { snapshotProviderRef.value?.invoke() }
-                if (snap != null) {
-                    val luma = withContext(Dispatchers.Default) {
-                        VisionAdvisorClient.measureAverageLuma(snap)
+                val nowMs = System.currentTimeMillis()
+                val curLvl = latestLevelForMotion
+                val yawMoved = if (lastScoutYaw.isNaN()) 99f else {
+                    var d = curLvl.yawDegrees - lastScoutYaw
+                    while (d > 180f) d -= 360f
+                    while (d < -180f) d += 360f
+                    kotlin.math.abs(d)
+                }
+                val pitchMoved = if (lastScoutPitch.isNaN()) 99f else kotlin.math.abs(curLvl.pitchDegrees - lastScoutPitch)
+                val cameraAimChanged = (yawMoved + pitchMoved) >= 5.5f
+                val dueForRefresh = cameraAimChanged || (nowMs - lastScoutMs) >= 1650L
+
+                if (dueForRefresh) {
+                    if (cameraAimChanged) {
+                        scoutCycleIdx = 0
+                        lastCycleBumpMs = nowMs
+                    } else if ((nowMs - lastCycleBumpMs) >= 3400L) {
+                        scoutCycleIdx = (scoutCycleIdx + 1) % 2
+                        lastCycleBumpMs = nowMs
                     }
-                    liveAmbientLuma = luma
-                    if (aiFramingState.liveScoutEnabled && aiFramingState.stage == AiFlowStage.IDLE) {
-                        val isIdScout = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
-                        val spotted = withContext(Dispatchers.Default) {
-                            VisionAdvisorClient.scoutLiveFrameOffline(
-                                bitmap = snap,
-                                context = aiContext,
-                                isIndonesian = isIdScout,
-                                directorPreset = aiFramingState.directorPreset
-                            )
+                    lastScoutYaw = curLvl.yawDegrees
+                    lastScoutPitch = curLvl.pitchDegrees
+                    lastScoutMs = nowMs
+
+                    val snap = withContext(Dispatchers.Main) { snapshotProviderRef.value?.invoke() }
+                    if (snap != null) {
+                        val luma = withContext(Dispatchers.Default) {
+                            VisionAdvisorClient.measureAverageLuma(snap)
                         }
-                        aiFramingState = aiFramingState.copy(scoutCandidate = spotted)
-                        withContext(Dispatchers.Default) {
-                            val curLvl = latestLevelForMotion
-                            scoutBuffer.updateFromPreview(snap, curLvl.yawDegrees, curLvl.pitchDegrees)
+                        liveAmbientLuma = luma
+                        if (aiFramingState.liveScoutEnabled && aiFramingState.stage == AiFlowStage.IDLE) {
+                            val isIdScout = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+                            val spotted = withContext(Dispatchers.Default) {
+                                VisionAdvisorClient.scoutLiveFrameOffline(
+                                    bitmap = snap,
+                                    context = aiContext,
+                                    isIndonesian = isIdScout,
+                                    directorPreset = aiFramingState.directorPreset,
+                                    cycleSlot = scoutCycleIdx
+                                )
+                            }
+                            aiFramingState = aiFramingState.copy(scoutCandidate = spotted)
+                            withContext(Dispatchers.Default) {
+                                scoutBuffer.updateFromPreview(snap, curLvl.yawDegrees, curLvl.pitchDegrees)
+                            }
                         }
-                    }
-                    if (aiFramingState.autoFilterMode == AutoFilterMode.ALWAYS_ON &&
-                        aiFramingState.stage == AiFlowStage.IDLE
-                    ) {
-                        val (recLookId, _) = withContext(Dispatchers.Default) {
-                            VisionAdvisorClient.analyzeAndRecommendLiveLook(snap)
-                        }
-                        if (recLookId == pendingLook) {
-                            pendingStreak++
-                        } else {
-                            pendingLook = recLookId
-                            pendingStreak = 1
-                        }
-                        if (pendingStreak >= 2 && viewModel.activeLookId.value != recLookId) {
-                            runCatching { viewModel.setLook(recLookId) }
+                        if (aiFramingState.autoFilterMode == AutoFilterMode.ALWAYS_ON &&
+                            aiFramingState.stage == AiFlowStage.IDLE
+                        ) {
+                            val (recLookId, _) = withContext(Dispatchers.Default) {
+                                VisionAdvisorClient.analyzeAndRecommendLiveLook(snap)
+                            }
+                            if (recLookId == pendingLook) {
+                                pendingStreak++
+                            } else {
+                                pendingLook = recLookId
+                                pendingStreak = 1
+                            }
+                            if (pendingStreak >= 2 && viewModel.activeLookId.value != recLookId) {
+                                runCatching { viewModel.setLook(recLookId) }
+                            }
                         }
                     }
                 }
-                kotlinx.coroutines.delay(1800L)
+                kotlinx.coroutines.delay(450L)
             }
         }
 
@@ -3399,8 +3429,8 @@ fun CameraActiveScreen(
             onCameraReady = { activeCamera = it },
             onFlingFired = { direction ->
                 if (aiFramingState.autoFilterMode == AutoFilterMode.ALWAYS_ON) {
-                    viewModel.setAutoFilterMode(AutoFilterMode.AI_ONLY)
-                    aiFramingState = aiFramingState.copy(autoFilterMode = AutoFilterMode.AI_ONLY)
+                    viewModel.setAutoFilterMode(AutoFilterMode.OFF)
+                    aiFramingState = aiFramingState.copy(autoFilterMode = AutoFilterMode.OFF)
                 }
                 viewModel.cycleLook(direction)
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -5225,8 +5255,8 @@ fun CameraActiveScreen(
                     onSelectLook = { lookId ->
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         if (aiFramingState.autoFilterMode == AutoFilterMode.ALWAYS_ON) {
-                            viewModel.setAutoFilterMode(AutoFilterMode.AI_ONLY)
-                            aiFramingState = aiFramingState.copy(autoFilterMode = AutoFilterMode.AI_ONLY)
+                            viewModel.setAutoFilterMode(AutoFilterMode.OFF)
+                            aiFramingState = aiFramingState.copy(autoFilterMode = AutoFilterMode.OFF)
                         }
                         viewModel.setLook(lookId)
                         showPresetPicker = false

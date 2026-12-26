@@ -46,7 +46,7 @@ enum class AutoFilterMode(val labelId: String, val labelEn: String) {
 
     companion object {
         fun fromKey(key: String?): AutoFilterMode =
-            key?.let { name -> runCatching { valueOf(name) }.getOrNull() } ?: AI_ONLY
+            key?.let { name -> runCatching { valueOf(name) }.getOrNull() } ?: OFF
     }
 }
 
@@ -251,7 +251,7 @@ data class AiFramingUiState(
     val showInfoDialog: Boolean = false,
     val showBoxOverlay: Boolean = true,
     val autoZoomEnabled: Boolean = true,
-    val autoFilterMode: AutoFilterMode = AutoFilterMode.AI_ONLY,
+    val autoFilterMode: AutoFilterMode = AutoFilterMode.OFF,
     val soundFxEnabled: Boolean = true,
     val successToast: String? = null,
     val intent: AiCompositionIntent = AiCompositionIntent.AUTO,
