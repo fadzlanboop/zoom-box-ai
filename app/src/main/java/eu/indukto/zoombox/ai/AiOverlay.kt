@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -15,6 +16,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -64,6 +67,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -112,6 +116,8 @@ import kotlin.math.roundToInt
 
 private val AccentYellow = Color(0xFFFFC83D)
 private val LevelGreen = Color(0xFF4ADE80)
+private val ExpoOutEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+private val SmoothMorphEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 private val LockGlowBrush = Brush.sweepGradient(
     listOf(
         Color(0xFF38BDF8),
@@ -373,9 +379,8 @@ fun AiTopStatusBar(
         AiFlowStage.PICK_SUBJECT -> {
             if (isIndonesian) "Ketuk objek di layar yang ingin difoto AI" else "Tap any subject on screen for AI"
         }
-        AiFlowStage.SCANNING -> {
-            if (isIndonesian) "AI sedang menganalisis, tahan sebentar..." else "AI is analyzing, please hold still..."
-        }
+        // SCANNING renders its clean centered reference pill inside AiViewfinderOverlay (no duplicate!)
+        AiFlowStage.SCANNING -> null
         AiFlowStage.SELECT_SUBJECT -> {
             if (isIndonesian) "Ketuk objek yang ingin difoto" else "Tap the subject to frame"
         }
@@ -650,12 +655,12 @@ fun AiViewfinderOverlay(
     onUndoAiFilter: () -> Unit = {},
     onZoomInMore: () -> Unit = {}
 ) {
-    val animatedRoll by animateFloatAsState(
+    val animatedRollState = animateFloatAsState(
         targetValue = levelState.rollDegrees,
-        animationSpec = spring(stiffness = 280f, dampingRatio = 0.80f),
+        animationSpec = spring(stiffness = 320f, dampingRatio = 0.84f),
         label = "horizon_roll"
     )
-    val isLevel = abs(animatedRoll) <= 1.8f
+    val isLevel by remember { derivedStateOf { abs(animatedRollState.value) <= 1.8f } }
     val result = aiState.result
 
     // Compute live normalized alignment offset (-1f..1f) during ALIGN_CAMERA
@@ -793,7 +798,7 @@ fun AiViewfinderOverlay(
         // 0A. Reference-video SCANNING sparkle particle shimmer + centered status pill (00:00)
         if (aiState.stage == AiFlowStage.SCANNING) {
             val infiniteTransition = rememberInfiniteTransition(label = "ai_scan_sparkles")
-            val shimmerPhase by infiniteTransition.animateFloat(
+            val shimmerPhaseState = infiniteTransition.animateFloat(
                 initialValue = 0f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
@@ -802,15 +807,18 @@ fun AiViewfinderOverlay(
                 ),
                 label = "sparkle_phase"
             )
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val seeds = arrayOf(
+            val sparkleSeeds = remember {
+                arrayOf(
                     0.12f to 0.18f, 0.24f to 0.32f, 0.16f to 0.52f, 0.30f to 0.70f,
                     0.82f to 0.20f, 0.74f to 0.38f, 0.88f to 0.56f, 0.78f to 0.76f,
                     0.46f to 0.22f, 0.58f to 0.30f, 0.42f to 0.62f, 0.64f to 0.68f,
                     0.20f to 0.80f, 0.52f to 0.46f, 0.86f to 0.34f, 0.36f to 0.40f,
                     0.68f to 0.16f, 0.14f to 0.66f, 0.50f to 0.82f, 0.72f to 0.52f
                 )
-                seeds.forEachIndexed { idx, (fx, fy) ->
+            }
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val shimmerPhase = shimmerPhaseState.value
+                sparkleSeeds.forEachIndexed { idx, (fx, fy) ->
                     val phase = (shimmerPhase + idx * 0.17f) % 1f
                     val pulse = kotlin.math.sin(phase * Math.PI).toFloat().coerceIn(0f, 1f)
                     val cx = size.width * fx
@@ -855,46 +863,70 @@ fun AiViewfinderOverlay(
             }
         }
 
-        // 0B. Reference-video 2-phase LOCKED animation (00:03 glowing crop box -> 00:04 smooth full-frame zoom border)
+        // 0B. Reference-video 3-phase LOCKED animation:
+        //   Phase 1 (0..450ms):  Glowing frame approaches & closes in from full screen (1.0) onto the AI target/crop box
+        //   Phase 2 (450..830ms): Brief crisp hold on the target crop box with dark outer mask so user sees exact AI framing
+        //   Phase 3 (830..1280ms): Frame smoothly expands back to full viewfinder (1.0) in sync with real hardware zoom-in!
+        val frameApproachAnim = remember(aiState.stage, result) { Animatable(0f) }
         val zoomExpandAnim = remember(aiState.stage, result) { Animatable(0f) }
         LaunchedEffect(aiState.stage, result) {
             if (aiState.stage == AiFlowStage.LOCKED && result != null) {
+                frameApproachAnim.snapTo(0f)
                 zoomExpandAnim.snapTo(0f)
-                // Phase 1 (0..280ms): hold glowing crop box preview at 1/suggestedZoom (ref 00:03)
-                delay(280L)
-                // Phase 2 (280..660ms): expand glowing frame smoothly to full viewfinder edges (ref 00:04)
+                // Phase 1: Frame smoothly approaches & hugs the AI recommended crop area (450ms, ExpoOut)
+                frameApproachAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 450, easing = ExpoOutEasing)
+                )
+                // Phase 2: Hold cleanly on target crop preview so framing is clearly readable (380ms)
+                delay(380L)
+                // Phase 3: Expand frame to full viewfinder edges simultaneously with VSync hardware zoom-in (450ms)
                 zoomExpandAnim.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
+                    animationSpec = tween(durationMillis = 450, easing = SmoothMorphEasing)
                 )
             }
         }
+        val lockedUiRevealed by remember(aiState.stage, result) {
+            derivedStateOf { zoomExpandAnim.value >= 0.72f }
+        }
         if (aiState.stage == AiFlowStage.LOCKED && aiState.showBoxOverlay && result != null) {
-            val expandT = zoomExpandAnim.value
-            val startFrac = (1f / result.suggestedZoom.coerceIn(1.25f, 4.2f)).coerceIn(0.32f, 0.80f)
-            val curFrac = startFrac + (1f - startFrac) * expandT
-            val dimAlpha = (0.56f * (1f - expandT)).coerceIn(0f, 0.56f)
+            val targetCropFrac = (1f / result.suggestedZoom.coerceIn(1.25f, 4.2f)).coerceIn(0.32f, 0.78f)
+            val subCx = (aiState.trackedCenterX ?: result.box.centerX).coerceIn(0.32f, 0.68f)
+            val subCy = (aiState.trackedCenterY ?: result.box.centerY).coerceIn(0.32f, 0.68f)
+            val reusableHolePath = remember { Path() }
+            // Read anim values strictly inside Canvas draw phase -> 0 Compose recompositions, pure 60/120fps GPU draw!
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val approachT = frameApproachAnim.value
+                val expandT = zoomExpandAnim.value
+                val curFrac = if (expandT <= 0f) {
+                    1f - (1f - targetCropFrac) * approachT
+                } else {
+                    targetCropFrac + (1f - targetCropFrac) * expandT
+                }
+                val focusWeight = approachT * (1f - expandT) * 0.45f
+                val centerNormX = 0.5f + (subCx - 0.5f) * focusWeight
+                val centerNormY = 0.5f + (subCy - 0.5f) * focusWeight
+                val dimAlpha = (0.60f * approachT * (1f - expandT)).coerceIn(0f, 0.60f)
+
                 val fw = size.width * curFrac
                 val fh = size.height * curFrac
-                val fl = (size.width - fw) * 0.5f
-                val ft = (size.height - fh) * 0.5f
-                val corner = (22.dp.toPx() * (1f - 0.15f * expandT))
+                val fl = (size.width * centerNormX - fw * 0.5f).coerceIn(0f, (size.width - fw).coerceAtLeast(0f))
+                val ft = (size.height * centerNormY - fh * 0.5f).coerceIn(0f, (size.height - fh).coerceAtLeast(0f))
+                val corner = (22.dp.toPx() * (0.85f + 0.15f * approachT * (1f - expandT)))
 
-                // Outer dim mask during 00:03 crop-preview phase, fading cleanly to 0% as lens zooms in
                 if (dimAlpha > 0.01f) {
-                    val holePath = Path().apply {
-                        addRoundRect(
-                            androidx.compose.ui.geometry.RoundRect(
-                                left = fl,
-                                top = ft,
-                                right = fl + fw,
-                                bottom = ft + fh,
-                                cornerRadius = CornerRadius(corner, corner)
-                            )
+                    reusableHolePath.reset()
+                    reusableHolePath.addRoundRect(
+                        androidx.compose.ui.geometry.RoundRect(
+                            left = fl,
+                            top = ft,
+                            right = fl + fw,
+                            bottom = ft + fh,
+                            cornerRadius = CornerRadius(corner, corner)
                         )
-                    }
-                    clipPath(holePath, clipOp = ClipOp.Difference) {
+                    )
+                    clipPath(reusableHolePath, clipOp = ClipOp.Difference) {
                         drawRect(color = Color.Black.copy(alpha = dimAlpha))
                     }
                 }
@@ -950,7 +982,7 @@ fun AiViewfinderOverlay(
                     cap = StrokeCap.Round
                 )
 
-                val rad = Math.toRadians((levelState.orientationSnapDeg + animatedRoll).toDouble())
+                val rad = Math.toRadians((levelState.orientationSnapDeg + animatedRollState.value).toDouble())
                 val dx = (kotlin.math.cos(rad) * halfLen).toFloat()
                 val dy = (kotlin.math.sin(rad) * halfLen).toFloat()
                 drawLine(
@@ -1189,14 +1221,14 @@ fun AiViewfinderOverlay(
 
         // 4. STAGE 2: Smooth Pro-Photographer Target Alignment Guide
         if (aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null) {
-            val animX by animateFloatAsState(
+            val animXState = animateFloatAsState(
                 targetValue = alignNormX,
-                animationSpec = spring(stiffness = 190f, dampingRatio = 0.82f),
+                animationSpec = spring(stiffness = 240f, dampingRatio = 0.84f),
                 label = "align_x"
             )
-            val animY by animateFloatAsState(
+            val animYState = animateFloatAsState(
                 targetValue = alignNormY,
-                animationSpec = spring(stiffness = 190f, dampingRatio = 0.82f),
+                animationSpec = spring(stiffness = 240f, dampingRatio = 0.84f),
                 label = "align_y"
             )
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1242,8 +1274,8 @@ fun AiViewfinderOverlay(
                 }
 
                 // Sleek white 4-point star/crosshair sliding smoothly into the colored ring
-                val indCx = (tx + animX * maxTravelX).coerceIn(28.dp.toPx(), size.width - 28.dp.toPx())
-                val indCy = (ty + animY * maxTravelY).coerceIn(90.dp.toPx(), size.height - 60.dp.toPx())
+                val indCx = (tx + animXState.value * maxTravelX).coerceIn(28.dp.toPx(), size.width - 28.dp.toPx())
+                val indCy = (ty + animYState.value * maxTravelY).coerceIn(90.dp.toPx(), size.height - 60.dp.toPx())
                 if (!isInsideTarget) {
                     drawLine(
                         color = Color.White.copy(alpha = 0.55f),
@@ -1289,8 +1321,9 @@ fun AiViewfinderOverlay(
 
             // Top Frosted-Glass Description Card (reference video 00:05)
             AnimatedVisibility(
-                visible = zoomExpandAnim.value >= 0.75f,
-                enter = fadeIn(tween(240)),
+                visible = lockedUiRevealed,
+                enter = fadeIn(tween(220, easing = ExpoOutEasing)) +
+                    slideInVertically(tween(260, easing = ExpoOutEasing)) { -it / 4 },
                 exit = fadeOut(tween(150)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1326,120 +1359,146 @@ fun AiViewfinderOverlay(
                 }
             }
 
-            // Bottom Action Row: prominent "Zoom In More" + 1-tap AI Filter + Angle Chips + Dismiss
+            // Grounded Bottom-Left 2-Row Action Dock aligned flush with the Bottom-Right AI Dock (ZERO floating!)
+            // Top row aligns with AI Siap (36dp), Bottom row aligns with Ghost/Info/Review (32dp).
             AnimatedVisibility(
-                visible = zoomExpandAnim.value >= 0.75f,
-                enter = fadeIn(tween(240)),
+                visible = lockedUiRevealed,
+                enter = fadeIn(tween(220, easing = ExpoOutEasing)) +
+                    slideInVertically(tween(260, easing = ExpoOutEasing)) { it / 3 },
                 exit = fadeOut(tween(150)),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 10.dp, bottom = 92.dp)
+                    .padding(start = 10.dp, end = 166.dp, bottom = 10.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.Start
                 ) {
-                    // Reference-video "Zoom In More" primary pill
+                    // Row 1 (aligned with AI Siap): Angle chips (scrollable)
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xCC121720))
-                            .border(1.dp, Color(0xAA38BDF8), RoundedCornerShape(16.dp))
-                            .clickable(onClick = onZoomInMore)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ZoomIn,
-                            contentDescription = "Zoom In More",
-                            tint = Color(0xFF7DD3FC),
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = if (isIndonesian) "Perbesar Lagi" else "Zoom In More",
-                            color = Color.White,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
+                        result.angles.forEachIndexed { idx, option ->
+                            val selected = idx == result.selectedAngleIndex
+                            val chipZoom = String.format(Locale.US, "%.1f×", option.zoom)
+                            val baseChip = if (option.label.endsWith("mm", ignoreCase = true)) option.label else "${option.label} $chipZoom"
+                            Box(
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(17.dp))
+                                    .background(if (selected) Color.White else Color(0xCC16181E))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (selected) Color.White else Color.White.copy(alpha = 0.22f),
+                                        shape = RoundedCornerShape(17.dp)
+                                    )
+                                    .clickable { onSelectAngle(idx) }
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = baseChip,
+                                    color = if (selected) Color(0xFF16130A) else Color.White,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
 
-                    // 1-tap AI Pick Filter (Apply / Undo)
-                    if (result.recommendedLookId.isNotBlank()) {
-                        val isApplied = aiState.appliedLookId == result.recommendedLookId
+                    // Row 2 (aligned flush with bottom dock): Exit X + Zoom In More + 1-tap AI Pick Filter
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        // Dismiss / Exit AI Compose button
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xCC16181E))
+                                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                .clickable(onClick = onDismissBox),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Keluar AI Compose",
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+
+                        // Reference-video "Zoom In More" pill
                         Row(
                             modifier = Modifier
+                                .height(32.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(if (isApplied) LevelGreen else AccentYellow)
-                                .clickable {
-                                    if (isApplied) onUndoAiFilter() else onApplyAiFilter(result.recommendedLookId)
-                                }
-                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                                .background(Color(0xCC121720))
+                                .border(1.dp, Color(0xAA38BDF8), RoundedCornerShape(16.dp))
+                                .clickable(onClick = onZoomInMore)
+                                .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                imageVector = if (isApplied) Icons.Rounded.Refresh else Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = Color(0xFF16130A),
-                                modifier = Modifier.size(12.dp)
+                                imageVector = Icons.Rounded.ZoomIn,
+                                contentDescription = "Zoom In More",
+                                tint = Color(0xFF7DD3FC),
+                                modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = if (isApplied) {
-                                    if (isIndonesian) "Batal ${result.recommendedLookName}" else "Undo ${result.recommendedLookName}"
-                                } else {
-                                    "AI Pick: ${result.recommendedLookName}"
-                                },
-                                color = Color(0xFF16130A),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                text = if (isIndonesian) "Perbesar" else "Zoom In",
+                                color = Color.White,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
                         }
-                    }
 
-                    // Curated angle chips
-                    result.angles.forEachIndexed { idx, option ->
-                        val selected = idx == result.selectedAngleIndex
-                        val chipZoom = String.format(Locale.US, "%.1f×", option.zoom)
-                        val baseChip = if (option.label.endsWith("mm", ignoreCase = true)) option.label else "${option.label} $chipZoom"
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (selected) Color.White else Color(0xCC1C1C20))
-                                .clickable { onSelectAngle(idx) }
-                                .padding(horizontal = 9.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = baseChip,
-                                color = if (selected) Color(0xFF16130A) else Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1
-                            )
+                        // 1-tap AI Pick Filter (Apply / Undo)
+                        if (result.recommendedLookId.isNotBlank()) {
+                            val isApplied = aiState.appliedLookId == result.recommendedLookId
+                            Row(
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (isApplied) LevelGreen else AccentYellow)
+                                    .clickable {
+                                        if (isApplied) onUndoAiFilter() else onApplyAiFilter(result.recommendedLookId)
+                                    }
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isApplied) Icons.Rounded.Refresh else Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = Color(0xFF16130A),
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = if (isApplied) {
+                                        if (isIndonesian) "Batal" else "Undo"
+                                    } else {
+                                        result.recommendedLookName
+                                    },
+                                    color = Color(0xFF16130A),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                            }
                         }
-                    }
-
-                    // Dismiss / Exit AI Compose button
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xCC1C1C20))
-                            .clickable(onClick = onDismissBox),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Keluar AI Compose",
-                            tint = Color.White,
-                            modifier = Modifier.size(14.dp)
-                        )
                     }
                 }
             }

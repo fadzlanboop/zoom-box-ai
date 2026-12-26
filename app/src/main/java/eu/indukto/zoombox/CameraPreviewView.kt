@@ -749,18 +749,12 @@ fun CameraPreviewView(
         }
     }
 
-    // Drive real hardware/optical zoom smoothly when AI Compose is LOCKED (cinematic reference zoom),
-    // and keep preview cleanly at 1.0x in normal manual ZoomBox mode.
-    LaunchedEffect(camera, aiLiveHardwareZoom, isFrontCamera, selectedLensRole) {
+    // Keep preview cleanly at 1.0x on fresh camera bind; live AI Compose zoom is driven
+    // directly via VSync withFrameNanos on activeCamera (zero Compose recompositions -> silky 60/120fps).
+    LaunchedEffect(camera) {
         camera?.let { c ->
-            val maxHw = c.cameraInfo.zoomState.value?.maxZoomRatio ?: 1.0f
-            val targetHw = if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY && aiLiveHardwareZoom > 1.01f) {
-                aiLiveHardwareZoom.coerceIn(1.0f, maxHw.coerceAtLeast(1.0f))
-            } else {
-                1.0f
-            }
-            try { c.cameraControl.setZoomRatio(targetHw) }
-            catch (e: Exception) { Log.e("CameraPreviewView", "Error applying zoom ratio $targetHw", e) }
+            try { c.cameraControl.setZoomRatio(1.0f) }
+            catch (e: Exception) { Log.e("CameraPreviewView", "Error resetting zoom", e) }
         }
     }
 

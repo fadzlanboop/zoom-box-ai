@@ -27,6 +27,7 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.EaseInOutCubic
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -126,6 +127,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -2924,36 +2926,52 @@ fun CameraActiveScreen(
         }
         val triggerAiAnalyze: () -> Unit = { runAiAnalyze(null) }
 
-        // Smooth cinematic hardware zoom driver for AI Compose LOCKED stage:
-        // 0..280ms holds 1.0x so the glowing crop box preview is clearly visible (ref 00:03),
-        // then smoothly zooms hardware preview from 1.0x -> targetZoom over 380ms (ref 00:04).
-        var aiLiveHardwareZoom by remember { mutableStateOf(1.0f) }
-        val liveDigitalZoom by viewModel.digitalZoomRatio.collectAsState()
-        LaunchedEffect(aiFramingState.stage, aiFramingState.showBoxOverlay, liveDigitalZoom, aiFramingState.autoZoomEnabled) {
+        // ZERO-RECOMPOSITION VSync (60/120Hz) cinematic hardware zoom driver for AI Compose LOCKED stage:
+        // Drives activeCamera.cameraControl.setZoomRatio directly via withFrameNanos without mutating any
+        // Compose State in CameraActiveScreen root — guarantees silky 60/120fps with 0 screen recompositions!
+        val currentHwZoomRef = remember { androidx.compose.runtime.mutableFloatStateOf(1.0f) }
+        LaunchedEffect(aiFramingState.stage, aiFramingState.showBoxOverlay, aiFramingState.autoZoomEnabled, activeCamera, isFrontCamera, selectedLensRole) {
+            val camCtrl = activeCamera?.cameraControl
+            val maxHw = activeCamera?.cameraInfo?.zoomState?.value?.maxZoomRatio?.coerceAtLeast(1.0f) ?: 1.0f
             val shouldHwZoom = aiFramingState.stage == AiFlowStage.LOCKED &&
                 aiFramingState.showBoxOverlay &&
                 aiFramingState.autoZoomEnabled &&
                 !isFrontCamera &&
-                selectedLensRole == LensRole.PRIMARY
+                selectedLensRole == LensRole.PRIMARY &&
+                camCtrl != null
             if (!shouldHwZoom) {
-                aiLiveHardwareZoom = 1.0f
+                if (currentHwZoomRef.floatValue > 1.01f) {
+                    currentHwZoomRef.floatValue = 1.0f
+                    runCatching { camCtrl?.setZoomRatio(1.0f) }
+                }
                 return@LaunchedEffect
             }
-            val targetZ = liveDigitalZoom.coerceIn(1.25f, 4.5f)
-            val startZ = aiLiveHardwareZoom
-            if (startZ <= 1.02f) {
-                // Brief 280ms glowing crop-frame preview before expanding into full zoomed viewfinder
-                kotlinx.coroutines.delay(280L)
+            viewModel.digitalZoomRatio.collect { rawTarget ->
+                val targetZ = rawTarget.coerceIn(1.25f, maxHw.coerceAtMost(4.5f))
+                val startZ = currentHwZoomRef.floatValue.coerceIn(1.0f, maxHw)
+                if (kotlin.math.abs(targetZ - startZ) < 0.01f) return@collect
+                if (startZ <= 1.02f) {
+                    // Hold 1.0x for 830ms while Phase 1 (450ms approach) + Phase 2 (380ms hold) play cleanly
+                    kotlinx.coroutines.delay(830L)
+                }
+                val durationNs = 450_000_000L
+                val startNs = withFrameNanos { it }
+                while (true) {
+                    val nowNs = withFrameNanos { it }
+                    val t = ((nowNs - startNs).toFloat() / durationNs.toFloat()).coerceIn(0f, 1f)
+                    // Apple/Emil silky expo-out / cubic ease-in-out curve
+                    val eased = if (t < 0.5f) {
+                        4f * t * t * t
+                    } else {
+                        val u = -2f * t + 2f
+                        1f - (u * u * u) * 0.5f
+                    }
+                    val z = (startZ + (targetZ - startZ) * eased).coerceIn(1.0f, maxHw)
+                    currentHwZoomRef.floatValue = z
+                    runCatching { camCtrl?.setZoomRatio(z) }
+                    if (t >= 1f) break
+                }
             }
-            val steps = 22
-            for (step in 1..steps) {
-                val t = step.toFloat() / steps.toFloat()
-                // Cubic ease-out for silky camera lens zoom feel
-                val eased = 1f - (1f - t) * (1f - t) * (1f - t)
-                aiLiveHardwareZoom = startZ + (targetZ - startZ) * eased
-                kotlinx.coroutines.delay(16L)
-            }
-            aiLiveHardwareZoom = targetZ
         }
 
         // Live subject tracker runs ONLY during ALIGN_CAMERA to help guide the colored ring;
@@ -3051,7 +3069,6 @@ fun CameraActiveScreen(
             zoomEnabled = !(showExpSlider || showTempSlider) &&
                 !isFrontCamera && selectedLensRole == LensRole.PRIMARY,
             activeLut = previewLut,
-            aiLiveHardwareZoom = aiLiveHardwareZoom,
             onImageCapture = { activeImageCapture = it },
             onCameraReady = { activeCamera = it },
             onFlingFired = { direction ->
@@ -3178,8 +3195,10 @@ fun CameraActiveScreen(
         ) {
             AnimatedVisibility(
                 visible = showToast,
-                enter = fadeIn(tween(160)) + scaleIn(tween(220, easing = EaseInOutCubic), initialScale = 0.82f),
-                exit = fadeOut(tween(260)) + scaleOut(tween(260), targetScale = 0.82f)
+                enter = fadeIn(tween(160, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))) +
+                    scaleIn(tween(240, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)), initialScale = 0.88f),
+                exit = fadeOut(tween(180, easing = CubicBezierEasing(0.4f, 0f, 1f, 1f))) +
+                    scaleOut(tween(200, easing = CubicBezierEasing(0.4f, 0f, 1f, 1f)), targetScale = 0.90f)
             ) {
                 // Snapshot always names a look (see invariant above), so a plain
                 // read is safe across both enter and exit recompositions.
