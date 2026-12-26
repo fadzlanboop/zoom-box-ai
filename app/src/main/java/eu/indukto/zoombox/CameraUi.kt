@@ -3107,13 +3107,13 @@ fun CameraActiveScreen(
         LaunchedEffect(
             aiFramingState.autoFilterEnabled,
             aiFramingState.stage,
-            photoViewerOpen,
+            selectedPhoto,
             showPresetPicker,
             showFeatureHubSheet
         ) {
             if (!aiFramingState.autoFilterEnabled ||
                 aiFramingState.stage != AiFlowStage.IDLE ||
-                photoViewerOpen ||
+                selectedPhoto != null ||
                 showPresetPicker ||
                 showFeatureHubSheet
             ) return@LaunchedEffect
@@ -3166,7 +3166,7 @@ fun CameraActiveScreen(
                 !isFrontCamera && selectedLensRole == LensRole.PRIMARY,
             tapToMeterEnabled = aiFramingState.stage != AiFlowStage.SELECT_SUBJECT &&
                 aiFramingState.stage != AiFlowStage.YOUR_FRAME_DRAW &&
-                !showExpSlider && !showTempSlider && !showPresetPicker && !photoViewerOpen,
+                !showExpSlider && !showTempSlider && !showPresetPicker && selectedPhoto == null,
             activeLut = previewLut,
             onImageCapture = { activeImageCapture = it },
             onCameraReady = { activeCamera = it },
