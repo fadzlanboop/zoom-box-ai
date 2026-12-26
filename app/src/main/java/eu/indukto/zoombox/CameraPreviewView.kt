@@ -350,6 +350,14 @@ fun CameraPreviewView(
     val imageCapture = remember {
         ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setJpegQuality(100)
+            .setResolutionSelector(
+                androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        androidx.camera.core.resolutionselector.ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY
+                    )
+                    .build()
+            )
             .setTargetRotation(context.displayRotation)
             .setFlashMode(ImageCapture.FLASH_MODE_AUTO)
             .build()

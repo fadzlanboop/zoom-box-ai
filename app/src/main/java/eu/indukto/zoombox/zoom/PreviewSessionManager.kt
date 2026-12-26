@@ -315,7 +315,9 @@ class PreviewSessionManager(
                     val camera2Ext = Camera2Interop.Extender(this)
                     camera2Ext.setPhysicalCameraId(physicalCameraId)
                 }
-                applyStillCaptureQualityKeys(this, characteristics, allowHighQualityStillIsp)
+                if (extension == CaptureExtension.NONE) {
+                    applyStillCaptureQualityKeys(this, characteristics, allowHighQualityStillIsp)
+                }
                 when (flashMode) {
                     0 -> setFlashMode(ImageCapture.FLASH_MODE_AUTO)
                     1 -> setFlashMode(ImageCapture.FLASH_MODE_ON)
@@ -574,14 +576,16 @@ class PreviewSessionManager(
     ) {
         if (characteristics == null) return
         val extender = Camera2Interop.Extender(builder)
+        // Keep optical & sensor-level corrections + crisp edge mode, but leave
+        // NOISE_REDUCTION_MODE and TONEMAP_MODE to the HAL's CAPTURE_MODE_MAXIMIZE_QUALITY
+        // default so Exynos/Samsung/Snapdragon ISPs preserve sharp texture & native contrast
+        // instead of applying smudgy watercolor denoise or flat single-frame tone curves.
         applyEdgeMode(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
-        applyNoiseReductionMode(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
         applyHotPixelMode(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
         applyOisMode(extender, characteristics)
         applyDistortionCorrection(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
         applyColorAberrationMode(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
         applyShadingMode(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
-        applyTonemapMode(extender, characteristics, preferHighQuality = allowHighQualityStillIsp)
     }
 
     // ---- Per-key helpers. Each is gated by the device's AVAILABLE_*_MODES ----

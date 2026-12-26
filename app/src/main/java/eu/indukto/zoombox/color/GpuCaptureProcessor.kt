@@ -434,25 +434,34 @@ class GpuCaptureProcessor {
         setFloatUniform(program, "uLightLeak", params.lightLeak)
 
         // ── Spatial halation composite ──
-        // Unit 4 keeps the LUT slots (1, 2) and the input (0) clear.
+        // Always assign distinct texture units (0=input, 1=uLut, 2=uLut2, 4=uHalationTex)
+        // so strict OpenGL ES 3.0 drivers (Exynos Xclipse / RDNA3, Adreno 7xx) never fail
+        // with GL_INVALID_OPERATION from sampler2D + sampler3D sharing default unit 0.
+        setIntUniform(program, "uHalationTex", 4)
         if (halationTexture != 0) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, halationTexture)
-            setIntUniform(program, "uHalationTex", 4)
             setIntUniform(program, "uHalationOn", 1)
             setFloatUniform(program, "uHalationStrength", params.halationStrength)
         } else {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, inputTex[0])
             setIntUniform(program, "uHalationOn", 0)
         }
 
-        if (has3d && lutTexture != 0) {
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-            GLES20.glBindTexture(GLES30.GL_TEXTURE_3D, lutTexture)
+        if (has3d) {
             if (uLut >= 0) GLES20.glUniform1i(uLut, 1)
-            if (uLutEnabled >= 0) GLES20.glUniform1i(uLutEnabled, 1)
-            // Full-strength grade here: the still path has no crossfade, so
-            // slot A is the only LUT bound and uLutMix stays at its default 0.
-            setFloatUniform(program, "uLutStrength", params.lutStrength)
+            setIntUniform(program, "uLut2", 2)
+            if (lutTexture != 0) {
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+                GLES20.glBindTexture(GLES30.GL_TEXTURE_3D, lutTexture)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+                GLES20.glBindTexture(GLES30.GL_TEXTURE_3D, lutTexture)
+                if (uLutEnabled >= 0) GLES20.glUniform1i(uLutEnabled, 1)
+                setFloatUniform(program, "uLutStrength", params.lutStrength)
+            } else {
+                if (uLutEnabled >= 0) GLES20.glUniform1i(uLutEnabled, 0)
+            }
         } else if (uLutEnabled >= 0) {
             GLES20.glUniform1i(uLutEnabled, 0)
         }

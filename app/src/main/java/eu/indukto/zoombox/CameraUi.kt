@@ -3597,7 +3597,7 @@ fun CameraActiveScreen(
         // rendered content to (vfTop + vfHeight - spec offset) so the bubble
         // sits ~10dp above the viewfinder bottom edge per the Figma
         // `control-bubble` block (top 61.38%, bottom reserve 31.69%).
-        val morphBottomAnchorPx = with(LocalDensity.current) { (vfTop + vfHeight + 96.dp).roundToPx() }
+        val morphBottomAnchorPx = with(LocalDensity.current) { (vfTop + vfHeight + 54.dp).roundToPx() }
         Box(
             modifier = Modifier
                 // Anchor content at horizontal center + viewfinder bottom so the
@@ -3985,7 +3985,7 @@ fun CameraActiveScreen(
                 .fillMaxWidth()
                 .background(Color.Black)
                 .navigationBarsPadding()
-                .padding(bottom = 32.dp, top = 2.dp),
+                .padding(bottom = 18.dp, top = 0.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
@@ -4065,7 +4065,7 @@ fun CameraActiveScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 26.dp, end = 24.dp, top = 6.dp, bottom = 14.dp),
+                    .padding(start = 26.dp, end = 24.dp, top = 2.dp, bottom = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -4078,7 +4078,7 @@ fun CameraActiveScreen(
                     colors = IconButtonDefaults.iconButtonColors(
                         containerColor = Color.Transparent
                     ),
-                    modifier = Modifier.size(56.dp).auxGlass(active = showGridLines).testTag("grid_overlay_button")
+                    modifier = Modifier.size(50.dp).auxGlass(active = showGridLines).testTag("grid_overlay_button")
                 ) {
                     Icon(
                         imageVector = if (showGridLines) Icons.Rounded.GridOn else Icons.Rounded.GridOff,
@@ -4091,7 +4091,7 @@ fun CameraActiveScreen(
                 // Self-timer cycle button (liquid glass; amber glass on countdown)
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
+                        .size(50.dp)
                         .auxGlass(active = selfTimerMode != 0)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -4126,7 +4126,7 @@ fun CameraActiveScreen(
                         viewModel.toggleFlash()
                     },
                     colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Transparent),
-                    modifier = Modifier.size(56.dp).auxGlass(active = flashMode != 2).testTag("flash_toggle_button")
+                    modifier = Modifier.size(50.dp).auxGlass(active = flashMode != 2).testTag("flash_toggle_button")
                 ) {
                     Icon(
                         imageVector = when (flashMode) {
@@ -4147,7 +4147,7 @@ fun CameraActiveScreen(
                         viewModel.toggleCamera()
                     },
                     colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Transparent),
-                    modifier = Modifier.size(56.dp).auxGlass().testTag("camera_flip_button")
+                    modifier = Modifier.size(50.dp).auxGlass().testTag("camera_flip_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.FlipCameraAndroid,

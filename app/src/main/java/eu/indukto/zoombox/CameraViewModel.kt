@@ -2109,7 +2109,7 @@ class CameraViewModel @JvmOverloads constructor(
         }
         if (framedBitmap !== finalBitmap) finalBitmap.recycle()
 
-        FileOutputStream(rawFile).use { out -> framedBitmap.compress(Bitmap.CompressFormat.JPEG, 97, out) }
+        FileOutputStream(rawFile).use { out -> framedBitmap.compress(Bitmap.CompressFormat.JPEG, 98, out) }
         framedBitmap.recycle()
 
         val focalDir = rawFile.parentFile

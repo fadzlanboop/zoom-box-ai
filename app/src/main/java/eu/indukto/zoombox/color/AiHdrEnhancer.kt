@@ -219,7 +219,7 @@ object AiHdrEnhancer {
         val sBlend = profile.sCurveBlend
         val sKeep = 1f - sBlend
         val vibStrength = profile.vibranceStrength
-        val noiseFloor = 0.012f
+        val noiseFloor = 0.014f
 
         val out = IntArray(count)
         for (y in 0 until h) {
@@ -258,8 +258,8 @@ object AiHdrEnhancer {
                 val edgeDelta = yOrig - avgNbr
                 if (abs(edgeDelta) > noiseFloor) {
                     val softGate = ((abs(edgeDelta) - noiseFloor) / 0.055f).coerceIn(0f, 1f)
-                    // Tight optical acutance clamp (±0.09) -> crisp natural edges with ZERO white ringing halos
-                    val boost = (edgeDelta * sharpStrength * softGate).coerceIn(-0.09f, 0.09f)
+                    // Tight optical acutance clamp (±0.11) -> crisp natural edges with ZERO white ringing halos
+                    val boost = (edgeDelta * sharpStrength * softGate).coerceIn(-0.11f, 0.11f)
                     yTarget = (yTarget + boost).coerceIn(0f, 1f)
                 }
 

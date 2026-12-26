@@ -486,14 +486,31 @@ class LutPreviewRenderer(
         lutTexture = lutIds[0]
         lutTextureB = lutIds[1]
 
-        // Default GL_UNPACK_ALIGNMENT is 4, which only works when rows are a
-        // multiple of 4 bytes. A 3D LUT stored as GL_RGB has 3 bytes per texel
-        // — for any LUT size n where n * 3 is NOT a multiple of 4 (e.g. the
-        // bundled 13-cube LUTs at 39 bytes/row) the driver inserts phantom
-        // pad bytes and the next row's channels phase-shift, producing the
-        // classic psychedelic rainbow banding. Pin alignment to 1 (no padding)
-        // here so subsequent glTexImage3D uploads are always tightly packed.
+        // Pin unpack alignment to 1 so 3-byte RGB LUT rows never phase-shift.
         GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+
+        // Pre-seed both 3D LUT texture objects with a valid 1x1x1 RGB texel so
+        // strict OpenGL ES 3.0 drivers (Exynos Xclipse/RDNA, ANGLE, Adreno) never
+        // reject a draw call for an incomplete sampler3D unit when only slot A is active.
+        if (has3dTextures) {
+            val dummy = ByteBuffer.allocateDirect(3).order(ByteOrder.nativeOrder()).apply {
+                put(128.toByte()); put(128.toByte()); put(128.toByte()); position(0)
+            }
+            for (tid in lutIds) {
+                GLES20.glBindTexture(GLES30.GL_TEXTURE_3D, tid)
+                GLES20.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES20.GL_TEXTURE_WRAP_R, GLES20.GL_CLAMP_TO_EDGE)
+                dummy.position(0)
+                GLES30.glTexImage3D(
+                    GLES30.GL_TEXTURE_3D, 0, GLES20.GL_RGB,
+                    1, 1, 1, 0, GLES20.GL_RGB, GLES20.GL_UNSIGNED_BYTE, dummy
+                )
+            }
+            while (GLES20.glGetError() != GLES20.GL_NO_ERROR) {}
+        }
     }
 
     fun onGlSurfaceChanged(width: Int, height: Int) {
@@ -700,17 +717,24 @@ class LutPreviewRenderer(
         // bound to its own texture unit; absent sides fall back to ungraded
         // c inside the shader. mix = 0 reproduces the old single-LUT path
         // exactly, so still captures (which never set slot B) are unchanged.
+        // Always assign sampler3D uniforms to distinct units (1 & 2) so uLut / uLut2
+        // NEVER collide with uTexture (sampler2D on unit 0) — fixes GL_INVALID_OPERATION
+        // blackscreen on strict OpenGL ES 3.0 drivers when a single LUT filter is active!
         val aOn = has3dTextures && lutEnabled && lutWidth > 0
         val bOn = has3dTextures && lutBEnabled && lutWidthB > 0
-        if (aOn) {
+        if (has3dTextures) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
             GLES20.glBindTexture(GLES30.GL_TEXTURE_3D, lutTexture)
-            GLES20.glUniform1i(uLutLoc, 1)
-        }
-        if (bOn) {
+            if (uLutLoc >= 0) GLES20.glUniform1i(uLutLoc, 1)
+
             GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
             GLES20.glBindTexture(GLES30.GL_TEXTURE_3D, lutTextureB)
-            GLES20.glUniform1i(uLut2Loc, 2)
+            if (uLut2Loc >= 0) GLES20.glUniform1i(uLut2Loc, 2)
+        }
+        if (uHalationTexLoc >= 0 && !halationOn) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, intermediateTexture)
+            GLES20.glUniform1i(uHalationTexLoc, 4)
         }
         GLES20.glUniform1i(uLutEnabledLoc, if (aOn) 1 else 0)
         GLES20.glUniform1i(uLut2EnabledLoc, if (bOn) 1 else 0)
@@ -720,6 +744,11 @@ class LutPreviewRenderer(
         // The copy pass owns the camera transform, crop, and front-camera
         // mirror. The effect pass reads a full, already-oriented 2D texture.
         drawQuad(aPositionLoc, aTexCoordLoc, quadTexCoordBuf(false))
+        val drawErr = GLES20.glGetError()
+        if (drawErr != GLES20.GL_NO_ERROR) {
+            Log.w(TAG, "drawEffectPass GL error 0x${Integer.toHexString(drawErr)}; falling back to live camera")
+            drawCameraFallback()
+        }
     }
 
     /** Ungraded but correctly oriented fallback used only if an FBO is unavailable. */
