@@ -997,21 +997,63 @@ object VisionAdvisorClient {
         hasNaturalFrameCue: Boolean
     ): Pair<String, String> = when {
         lighting.isLowLight -> "moody" to "Moody"
+        lighting.isBlueHour -> "vivid_cool_400" to "Vivid Cool 400"
+        lighting.isGoldenHour -> "golden_200" to "Golden 200"
+        lighting.isBacklit -> "sunlit_spill" to "Sunlit Spill"
         sceneCategory == SceneCategory.PORTRAIT -> "warm_portrait" to "Warm Portrait"
-        sceneCategory == SceneCategory.SKY -> {
-            if (lighting.isBacklit) "sunlit_spill" to "Sunlit Spill"
-            else "vivid_cool_400" to "Vivid Cool 400"
-        }
+        sceneCategory == SceneCategory.SKY -> "vivid_cool_400" to "Vivid Cool 400"
         sceneCategory == SceneCategory.LANDSCAPE || (sceneCategory == SceneCategory.COMBINED && hasNaturalFrameCue) -> {
-            if (lighting.isBacklit) "sunlit_spill" to "Sunlit Spill"
-            else "muted_meadow" to "Muted Meadow"
+            "muted_meadow" to "Muted Meadow"
         }
         sceneCategory == SceneCategory.TREE_ARCH -> {
             if (abs(lighting.leftLuma - lighting.rightLuma) > 28f) "street_mono_400" to "Street Mono 400"
             else "muted_meadow" to "Muted Meadow"
         }
+        abs(lighting.leftLuma - lighting.rightLuma) > 40f -> "street_mono_400" to "Street Mono 400"
         sceneCategory == SceneCategory.COMBINED -> "golden_200" to "Golden 200"
         else -> "golden_200" to "Golden 200"
+    }
+
+    /**
+     * Fast live ambient lighting + color-cast auto-filter selector (< 2ms on preview bitmap).
+     * Automatically picks the optimal built-in LUT for live camera mode based on brightness,
+     * golden/blue hour color cast, backlight/doorway contrast, lush greenery, or moody low light.
+     */
+    fun analyzeAndRecommendLiveLook(bitmap: Bitmap): Pair<String, String> {
+        val lighting = analyzeLighting(bitmap)
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val stepX = (w / 16).coerceAtLeast(1)
+        val stepY = (h / 16).coerceAtLeast(1)
+        var sumR = 0.0
+        var sumG = 0.0
+        var sumB = 0.0
+        var count = 0
+        for (y in stepY / 2 until h step stepY) {
+            for (x in stepX / 2 until w step stepX) {
+                val px = bitmap.getPixel(x, y)
+                sumR += (px shr 16) and 0xFF
+                sumG += (px shr 8) and 0xFF
+                sumB += px and 0xFF
+                count++
+            }
+        }
+        val n = count.coerceAtLeast(1)
+        val r = (sumR / n).toFloat()
+        val g = (sumG / n).toFloat()
+        val b = (sumB / n).toFloat()
+        val isLushGreen = g > r + 7f && g > b + 9f && lighting.meanLuma in 72f..215f
+        val isBrightCool = b > r + 10f && lighting.meanLuma > 130f
+        return when {
+            lighting.isLowLight -> "moody" to "Moody"
+            lighting.isBacklit || (lighting.hasNaturalFrameGap && lighting.topLuma > 155f) -> "sunlit_spill" to "Sunlit Spill"
+            lighting.isGoldenHour -> "golden_200" to "Golden 200"
+            lighting.isBlueHour || isBrightCool -> "vivid_cool_400" to "Vivid Cool 400"
+            isLushGreen -> "muted_meadow" to "Muted Meadow"
+            abs(lighting.leftLuma - lighting.rightLuma) > 38f -> "street_mono_400" to "Street Mono 400"
+            lighting.meanLuma > 150f -> "golden_200" to "Golden 200"
+            else -> "warm_portrait" to "Warm Portrait"
+        }
     }
 
     /**
@@ -2474,9 +2516,9 @@ object VisionAdvisorClient {
         // (like bottles, people, poles) aren't underestimated as "close".
         val geomSpan = (areaSpan * 0.55f + maxSpan * 0.45f).coerceIn(0.06f, 0.90f)
         val targetFill = when (category) {
-            SceneCategory.LANDSCAPE, SceneCategory.SKY -> 0.62f
-            SceneCategory.PORTRAIT -> 0.50f
-            else -> 0.56f
+            SceneCategory.LANDSCAPE, SceneCategory.SKY -> 0.64f
+            SceneCategory.PORTRAIT -> 0.54f
+            else -> 0.62f
         }
         val pyramidDepth = if (category == SceneCategory.SKY || category == SceneCategory.LANDSCAPE) {
             1.0f
@@ -2484,7 +2526,7 @@ object VisionAdvisorClient {
             estimatePyramidDepthFactor(box, horizonY, pitchDegrees)
         }
         // Pyramid perspective boost: distant objects higher in the inverted pyramid zoom closer
-        val depthBoost = (1.0f + (pyramidDepth - 1.0f) * 0.36f).coerceIn(1.0f, 1.48f)
+        val depthBoost = (1.0f + (pyramidDepth - 1.0f) * 0.42f).coerceIn(1.0f, 1.58f)
         val raw = ((targetFill / geomSpan) * depthBoost).coerceIn(1.25f, 4.8f)
         return (kotlin.math.round(raw * 20f) / 20f).coerceIn(1.25f, 4.8f)
     }
@@ -2506,29 +2548,35 @@ object VisionAdvisorClient {
                 val obj = anglesArr.optJSONObject(i) ?: continue
                 val b = parseBox(obj.optJSONArray("box"), fallbackBox)
                 val boxSpan = max(b.width, b.height)
+                val boxArea = (b.width * b.height).coerceIn(0.005f, 1.0f)
+                val isTrulyCloseFullFrame = b.width > 0.72f && b.height > 0.68f
                 val boxAdaptive = computeDistanceAdaptiveZoom(b, category)
-                var z = obj.optDouble("zoom", boxAdaptive.toDouble()).toFloat().coerceIn(1.25f, 4.2f)
+                var z = obj.optDouble("zoom", boxAdaptive.toDouble()).toFloat().coerceIn(1.25f, 4.6f)
                 // Enforce true distance-adaptive zoom with a 1.25x (~29mm) floor so the white ZoomBox
                 // composition frame ALWAYS appears on AI Guide & AI Object (never invisible at 1.0x)!
                 if (i == 0) {
                     val isScenicOpen = category in setOf(SceneCategory.LANDSCAPE, SceneCategory.TREE_ARCH, SceneCategory.COMBINED, SceneCategory.SKY)
                     z = when {
-                        boxSpan < 0.30f -> max(z, boxAdaptive).coerceIn(1.25f, 4.2f)
+                        isTrulyCloseFullFrame -> min(z, boxAdaptive.coerceAtLeast(1.25f)).coerceIn(1.25f, 1.55f)
+                        boxArea < 0.28f || boxSpan < 0.45f -> {
+                            // Distant or compact subject (including wide-but-short furniture like distant benches/tables):
+                            // Trust Inverted-Pyramid depth zoom so lazy online 1.25x never leaves huge empty wall/floor margins!
+                            max(z, boxAdaptive).coerceIn(1.55f, 4.6f)
+                        }
                         isScenicOpen -> {
                             // Open/outdoor/architectural scene: NEVER crush creative telephoto framing down to 1.3x!
                             // Trim messy wide edges by favoring a clean 1.75x-3.4x artistic sub-frame zoom.
                             val scenicFloor = if (boxSpan <= 0.56f) max(boxAdaptive, 1.75f) else 1.75f
-                            max(z, scenicFloor).coerceIn(1.60f, 3.6f)
+                            max(z, scenicFloor).coerceIn(1.60f, 3.8f)
                         }
-                        boxSpan > 0.66f -> min(z, boxAdaptive.coerceAtLeast(1.25f)).coerceIn(1.25f, 1.55f)
-                        else -> ((z * 0.50f) + (boxAdaptive * 0.50f)).coerceIn(1.25f, 4.2f)
+                        else -> ((z * 0.30f) + (boxAdaptive * 0.70f)).coerceIn(1.35f, 4.6f)
                     }
                     // When the user intentionally sized the manual white ZoomBox before pressing AI Guide
                     // (e.g. 38mm / 1.65x), respect that framing scale (with +/- lookahead freedom) so AI
                     // optimizes the angle around their chosen white box instead of jumping back to wide 29mm!
                     if (previousZoom > 1.15f) {
                         val userMinZ = (previousZoom * 0.88f).coerceAtLeast(1.25f)
-                        z = max(z, userMinZ).coerceIn(1.25f, 4.2f)
+                        z = max(z, userMinZ).coerceIn(1.25f, 4.6f)
                     }
                     // Apply Optical Sharpness Predictor ceiling unless user explicitly zoomed tighter manually
                     val effectiveMaxZ = max(opticalCrispCeiling, previousZoom.coerceAtLeast(1.25f)).coerceAtMost(4.6f)

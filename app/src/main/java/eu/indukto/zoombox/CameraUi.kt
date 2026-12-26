@@ -217,6 +217,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.navigationBarsPadding
 import eu.indukto.zoombox.ai.AiFlowStage
 import eu.indukto.zoombox.ai.SceneCategory
+import eu.indukto.zoombox.ai.AiNormalizedBox
 import eu.indukto.zoombox.ai.AiCompositionIntent
 import eu.indukto.zoombox.ai.AiFramingResult
 import eu.indukto.zoombox.ai.AiFramingUiState
@@ -2286,6 +2287,7 @@ private fun LiveViewfinderPreview(
     photoViewerOpen: Boolean,
     flingEnabled: Boolean,
     zoomEnabled: Boolean,
+    tapToMeterEnabled: Boolean = true,
     activeLut: CubeLut?,
     aiLiveHardwareZoom: Float = 1.0f,
     onImageCapture: (ImageCapture) -> Unit,
@@ -2446,6 +2448,7 @@ private fun LiveViewfinderPreview(
         isRawCapturing = isRawCapturing,
         previewPaused = previewPausedBase || photoViewerOpen,
         zoomEnabled = zoomEnabled,
+        tapToMeterEnabled = tapToMeterEnabled,
         renderParams = previewRenderParams,
         activeLut = activeLut,
         useFilteredPreview = routeFiltered,
@@ -2760,6 +2763,11 @@ fun CameraActiveScreen(
             if (aiFramingState.autoZoomEnabled && kotlin.math.abs(cur.suggestedEv) >= 0.2f) {
                 runCatching { viewModel.setExposure(cur.suggestedEv.coerceIn(-2.0f, 2.0f)) }
             }
+            val autoLookApplied = if (aiFramingState.autoFilterEnabled && cur.recommendedLookId.isNotBlank()) {
+                val prevLook = aiFramingState.previousLookId ?: activeLookId
+                runCatching { viewModel.setLook(cur.recommendedLookId) }
+                cur.recommendedLookId to prevLook
+            } else null
             val isId = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
             val mm = (23f * cur.suggestedZoom + 0.5f).toInt().coerceAtLeast(23)
             AiLearningMemory.recordPreference(aiContext, cur.rule, mm, cur.recommendedLookId)
@@ -2778,6 +2786,8 @@ fun CameraActiveScreen(
                 tappedPoint = null,
                 successToast = null,
                 autoShutterProgress = 0f,
+                appliedLookId = autoLookApplied?.first ?: aiFramingState.appliedLookId,
+                previousLookId = autoLookApplied?.second ?: aiFramingState.previousLookId,
                 autoEvApplied = if (aiFramingState.autoZoomEnabled && kotlin.math.abs(cur.suggestedEv) >= 0.2f) cur.suggestedEv else null
             )
         }
@@ -3079,6 +3089,45 @@ fun CameraActiveScreen(
                 .height(vfHeight)
                 .clip(RoundedCornerShape(16.dp))
         ) {
+        // Live Ambient Auto-Filter Engine: automatically adapts film LUT to live lighting
+        // (golden hour, low-light moody, backlit sunlit spill, cool daylight, lush foliage)
+        // with 2-reading hysteresis so the preview smoothly crossfades without flickering.
+        LaunchedEffect(
+            aiFramingState.autoFilterEnabled,
+            aiFramingState.stage,
+            photoViewerOpen,
+            showPresetPicker,
+            showFeatureHubSheet
+        ) {
+            if (!aiFramingState.autoFilterEnabled ||
+                aiFramingState.stage != AiFlowStage.IDLE ||
+                photoViewerOpen ||
+                showPresetPicker ||
+                showFeatureHubSheet
+            ) return@LaunchedEffect
+            var pendingLook: String? = null
+            var pendingStreak = 0
+            kotlinx.coroutines.delay(900L)
+            while (true) {
+                val snap = withContext(Dispatchers.Main) { snapshotProviderRef.value?.invoke() }
+                if (snap != null) {
+                    val (recLookId, _) = withContext(Dispatchers.Default) {
+                        VisionAdvisorClient.analyzeAndRecommendLiveLook(snap)
+                    }
+                    if (recLookId == pendingLook) {
+                        pendingStreak++
+                    } else {
+                        pendingLook = recLookId
+                        pendingStreak = 1
+                    }
+                    if (pendingStreak >= 2 && viewModel.activeLookId.value != recLookId) {
+                        runCatching { viewModel.setLook(recLookId) }
+                    }
+                }
+                kotlinx.coroutines.delay(2000L)
+            }
+        }
+
         // Live preview leaf (collects exposure/temperature/tint in its own
         // scope so slider ticks don't recompose this screen — see NOTE on the
         // removed collects above).
@@ -3103,6 +3152,9 @@ fun CameraActiveScreen(
             // pinch used to buzz with no visible effect.
             zoomEnabled = !(showExpSlider || showTempSlider) &&
                 !isFrontCamera && selectedLensRole == LensRole.PRIMARY,
+            tapToMeterEnabled = aiFramingState.stage != AiFlowStage.SELECT_SUBJECT &&
+                aiFramingState.stage != AiFlowStage.YOUR_FRAME_DRAW &&
+                !showExpSlider && !showTempSlider && !showPresetPicker && !photoViewerOpen,
             activeLut = previewLut,
             onImageCapture = { activeImageCapture = it },
             onCameraReady = { activeCamera = it },
@@ -4548,6 +4600,18 @@ fun CameraActiveScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             FeatureHubTile(
+                                label = if (isIdHub) "Filter Otomatis" else "Auto Filter",
+                                icon = Icons.Rounded.AutoAwesome,
+                                active = aiFramingState.autoFilterEnabled,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    aiFramingState = aiFramingState.copy(
+                                        autoFilterEnabled = !aiFramingState.autoFilterEnabled
+                                    )
+                                }
+                            )
+                            FeatureHubTile(
                                 label = if (isIdHub) "Pengaturan" else "Settings",
                                 icon = Icons.Rounded.Settings,
                                 active = false,
@@ -4558,7 +4622,6 @@ fun CameraActiveScreen(
                                     onOpenSettings()
                                 }
                             )
-                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
@@ -4594,6 +4657,9 @@ fun CameraActiveScreen(
                     activeLookId = activeLookId,
                     onSelectLook = { lookId ->
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (aiFramingState.autoFilterEnabled) {
+                            aiFramingState = aiFramingState.copy(autoFilterEnabled = false)
+                        }
                         viewModel.setLook(lookId)
                         showPresetPicker = false
                     },

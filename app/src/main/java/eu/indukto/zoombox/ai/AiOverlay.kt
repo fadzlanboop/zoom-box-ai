@@ -1809,8 +1809,8 @@ fun AiViewfinderOverlay(
             val baseH = activeSubBox?.height ?: 0.26f
             val liveW = aiState.trackedWidth?.takeIf { abs(it - baseW) <= 0.18f } ?: baseW
             val liveH = aiState.trackedHeight?.takeIf { abs(it - baseH) <= 0.18f } ?: baseH
-            val boxWFrac = (((baseW * 0.55f + liveW * 0.45f) * 1.28f)).coerceIn(0.16f, 0.44f)
-            val boxHFrac = (((baseH * 0.55f + liveH * 0.45f) * 1.24f)).coerceIn(0.18f, 0.46f)
+            val boxWFrac = (((baseW * 0.55f + liveW * 0.45f) * 1.04f)).coerceIn(0.13f, 0.34f)
+            val boxHFrac = (((baseH * 0.55f + liveH * 0.45f) * 1.02f)).coerceIn(0.14f, 0.36f)
             Box(modifier = Modifier.fillMaxSize()) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     // Fixed AI composition target '+' crosshair (Rule of Thirds / Golden Ratio / Center)
@@ -1825,9 +1825,9 @@ fun AiViewfinderOverlay(
                     drawLine(gridCol, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), gStroke)
                     drawLine(gridCol, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), gStroke)
 
-                    // Object-fitted thick yellow rounded frame wrapping the real subject
-                    val boxW = (size.width * boxWFrac).coerceIn(64.dp.toPx(), size.width * 0.46f)
-                    val boxH = (size.height * boxHFrac).coerceIn(72.dp.toPx(), size.height * 0.48f)
+                    // Object-fitted snug yellow rounded frame wrapping the real subject cleanly
+                    val boxW = (size.width * boxWFrac).coerceIn(56.dp.toPx(), size.width * 0.36f)
+                    val boxH = (size.height * boxHFrac).coerceIn(62.dp.toPx(), size.height * 0.38f)
                     val halfW = boxW * 0.5f
                     val halfH = boxH * 0.5f
 

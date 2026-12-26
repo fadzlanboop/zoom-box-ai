@@ -154,6 +154,7 @@ data class AiFramingUiState(
     val showInfoDialog: Boolean = false,
     val showBoxOverlay: Boolean = true,
     val autoZoomEnabled: Boolean = true,
+    val autoFilterEnabled: Boolean = true,
     val soundFxEnabled: Boolean = true,
     val successToast: String? = null,
     val intent: AiCompositionIntent = AiCompositionIntent.AUTO,
