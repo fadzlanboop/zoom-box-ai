@@ -49,6 +49,8 @@ import kotlin.math.min
 object VisionAdvisorClient {
 
     private const val XRINA_BASE = "https://apiii-xrina.my.id"
+    @Volatile
+    private var cachedAppContext: Context? = null
     private const val TIMEOUT_MS = 4_200
     private const val UPLOAD_TIMEOUT_MS = 2_400
     private const val GLOBAL_AI_DEADLINE_MS = 5_000L
@@ -227,7 +229,8 @@ object VisionAdvisorClient {
         focusX: Float? = null,
         focusY: Float? = null,
         currentYaw: Float = Float.NaN,
-        currentPitch: Float = Float.NaN
+        currentPitch: Float = Float.NaN,
+        runNeuralSaliency: Boolean = false
     ): List<LocalMlDetection> {
         if (bitmap.isRecycled || bitmap.width < 32 || bitmap.height < 32) return emptyList()
         val combined = mutableListOf<LocalMlDetection>()
@@ -273,6 +276,29 @@ object VisionAdvisorClient {
             for (m in mlRaw) {
                 val overlapsExisting = combined.any { computeBoxIoU(it.box, m.box) >= 0.45f }
                 if (!overlapsExisting) combined.add(m)
+            }
+        }
+
+        // 2B. Neural Salient Object Segmentation via U2-Net-P LiteRT (v5.0.0):
+        // Runs during the 1-5s AI analysis stage to cleanly segment foreground hero silhouettes
+        // (indoor & outdoor) without relying on COCO-80 classes.
+        if (runNeuralSaliency && context != null && combined.count { !isBoringBackgroundSurface(it.label, it.box) } < 3) {
+            val u2Hero = U2NetSaliencyDetector.detectSalientHeroBox(context, bitmap)
+            if (u2Hero != null) {
+                val (u2Box, u2Conf) = u2Hero
+                val overlaps = combined.any {
+                    !isBoringBackgroundSurface(it.label, it.box) && computeBoxIoU(it.box, u2Box) >= 0.40f
+                }
+                if (!overlaps) {
+                    combined.add(
+                        LocalMlDetection(
+                            label = if (isIndonesian) "Subjek Menonjol" else "Salient Hero",
+                            box = u2Box,
+                            confidence = u2Conf,
+                            isPerson = false
+                        )
+                    )
+                }
             }
         }
 
@@ -1481,12 +1507,13 @@ object VisionAdvisorClient {
             val perspectiveCue = listOf(perspectiveHint?.promptCue.orEmpty(), avoidRejectCue)
                 .filter { it.isNotBlank() }
                 .joinToString(" ")
+            if (context != null) cachedAppContext = context.applicationContext
             val onlineStartMs = System.currentTimeMillis()
 
             val onlineResult = withTimeoutOrNull(GLOBAL_AI_DEADLINE_MS) {
                 val (publicUrl, detectedLocal) = coroutineScope {
                     val uploadJob = async(Dispatchers.IO) { uploadTemporaryImageFast(jpegBytes) }
-                    val mlJob = async(Dispatchers.Default) { detectLocalSubjectsHybrid(uprightBitmap, context, isIndonesian, uprightFocus?.first, uprightFocus?.second, anchorYaw, anchorPitch) }
+                    val mlJob = async(Dispatchers.Default) { detectLocalSubjectsHybrid(uprightBitmap, context, isIndonesian, uprightFocus?.first, uprightFocus?.second, anchorYaw, anchorPitch, runNeuralSaliency = true) }
                     uploadJob.await() to mlJob.await()
                 }
                 mlDetections = detectedLocal

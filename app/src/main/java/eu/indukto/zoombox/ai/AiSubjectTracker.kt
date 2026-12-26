@@ -241,7 +241,7 @@ class AiSubjectTracker(context: Context? = null) {
         val flowRes = trackSparseOpticalFlow(smallPx, lastX, lastY, boxW, boxH, gyroDx, gyroDy)
         if (flowRes != null) {
             val (fdx, fdy, fScale) = flowRes
-            val blendedScale = (1f + (fScale - 1f) * 0.65f).coerceIn(0.84f, 1.18f)
+            val blendedScale = (1f + (fScale - 1f) * 0.35f).coerceIn(0.92f, 1.09f)
             lastX = (lastX + fdx).coerceIn(0.06f, 0.94f)
             lastY = (lastY + fdy).coerceIn(0.06f, 0.94f)
             boxW = (boxW * blendedScale).coerceIn(0.12f, 0.76f)
@@ -595,12 +595,12 @@ class AiSubjectTracker(context: Context? = null) {
                 matches.add(intArrayOf(kx, ky, bx, by))
             }
         }
-        if (matches.size < 4) return null
+        if (matches.size < 6) return null
 
         val dxs = matches.map { (it[2] - it[0] - priorPxX).toFloat() / w }.sorted()
         val dys = matches.map { (it[3] - it[1] - priorPxY).toFloat() / h }.sorted()
-        val medDx = dxs[dxs.size / 2].coerceIn(-0.12f, 0.12f)
-        val medDy = dys[dys.size / 2].coerceIn(-0.12f, 0.12f)
+        val medDx = dxs[dxs.size / 2].coerceIn(-0.06f, 0.06f)
+        val medDy = dys[dys.size / 2].coerceIn(-0.06f, 0.06f)
 
         val ratios = ArrayList<Float>(64)
         for (i in matches.indices) {
