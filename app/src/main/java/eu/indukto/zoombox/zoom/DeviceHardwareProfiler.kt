@@ -203,8 +203,8 @@ object DeviceHardwareProfiler {
         // Upper-midrange / Flagship-killer silicon: Snapdragon 7 Gen / 7+ / 778G,
         // Dimensity 8xxx (MT689x), Exynos 1480/1580 (s5e8845/s5e8855)
         val upperMidPatterns = listOf(
-            "SM7", "7 GEN", "7+ GEN", "778G", "782G",
-            "MT689", "DIMENSITY 8",
+            "SM7", "7 GEN", "7+ GEN", "7S GEN", "778G", "782G", "SM6450", "6 GEN",
+            "MT689", "MT688", "MT687", "DIMENSITY 8", "DIMENSITY 7",
             "S5E8845", "S5E8855", "EXYNOS 14", "EXYNOS 15", "EXYNOS14", "EXYNOS15"
         )
         if (upperMidPatterns.any { raw.contains(it) }) return SocTier.UPPER_MID

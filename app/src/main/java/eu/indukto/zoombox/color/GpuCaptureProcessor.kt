@@ -129,8 +129,12 @@ class GpuCaptureProcessor {
             ) return false
             val cfg = configs[0] ?: return false
 
-            val contextAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
-            val c = EGL14.eglCreateContext(d, cfg, EGL14.EGL_NO_CONTEXT, contextAttribs, 0)
+            val ctxAttribs3 = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
+            var c = EGL14.eglCreateContext(d, cfg, EGL14.EGL_NO_CONTEXT, ctxAttribs3, 0)
+            if (c == null || c == EGL14.EGL_NO_CONTEXT) {
+                val ctxAttribs2 = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+                c = EGL14.eglCreateContext(d, cfg, EGL14.EGL_NO_CONTEXT, ctxAttribs2, 0)
+            }
             if (c == null || c == EGL14.EGL_NO_CONTEXT) return false
 
             display = d

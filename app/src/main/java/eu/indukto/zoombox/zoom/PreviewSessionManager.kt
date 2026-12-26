@@ -27,6 +27,7 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.extensions.ExtensionMode
@@ -296,7 +297,9 @@ class PreviewSessionManager(
                     val camera2Ext = Camera2Interop.Extender(this)
                     camera2Ext.setPhysicalCameraId(physicalCameraId)
                 }
-                applyQualityKeys(this, characteristics)
+                if (extension == CaptureExtension.NONE) {
+                    applyQualityKeys(this, characteristics)
+                }
             }
             .build()
             .apply { setSurfaceProvider(surfaceProvider) }
@@ -306,6 +309,7 @@ class PreviewSessionManager(
             .setJpegQuality(100)
             .setResolutionSelector(
                 ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                     .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
                     .build()
             )
@@ -827,6 +831,7 @@ class PreviewSessionManager(
             .setJpegQuality(100)
             .setResolutionSelector(
                 ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                     .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
                     .build()
             )
