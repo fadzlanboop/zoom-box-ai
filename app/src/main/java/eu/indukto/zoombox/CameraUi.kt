@@ -52,6 +52,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -216,10 +218,15 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.navigationBarsPadding
 import eu.indukto.zoombox.ai.AiFlowStage
 import eu.indukto.zoombox.ai.SceneCategory
 import eu.indukto.zoombox.ai.AiNormalizedBox
+import eu.indukto.zoombox.ai.AiBestShotSelector
+import eu.indukto.zoombox.ai.AiDirectorPreset
+import eu.indukto.zoombox.ai.AiLiveScoutCandidate
+import eu.indukto.zoombox.ai.AiReferenceClient
+import eu.indukto.zoombox.ai.AiReferenceCloneStyle
+import eu.indukto.zoombox.ai.AutoFilterMode
 import eu.indukto.zoombox.ai.AiCompositionIntent
 import eu.indukto.zoombox.ai.AiFramingResult
 import eu.indukto.zoombox.ai.AiFramingUiState
@@ -2290,6 +2297,7 @@ private fun LiveViewfinderPreview(
     flingEnabled: Boolean,
     zoomEnabled: Boolean,
     tapToMeterEnabled: Boolean = true,
+    evRangeLimit: Float = 2.5f,
     activeLut: CubeLut?,
     aiLiveHardwareZoom: Float = 1.0f,
     onImageCapture: (ImageCapture) -> Unit,
@@ -2451,6 +2459,7 @@ private fun LiveViewfinderPreview(
         previewPaused = previewPausedBase || photoViewerOpen,
         zoomEnabled = zoomEnabled,
         tapToMeterEnabled = tapToMeterEnabled,
+        evRangeLimit = evRangeLimit,
         renderParams = previewRenderParams,
         activeLut = activeLut,
         useFilteredPreview = routeFiltered,
@@ -2490,6 +2499,18 @@ fun CameraActiveScreen(
     val flashMode by viewModel.flashMode.collectAsState()
     val isFrontCamera by viewModel.isFrontCamera.collectAsState()
     val hardwareProfile by viewModel.hardwareProfile.collectAsState()
+    val persistedAutoFilterMode by viewModel.autoFilterMode.collectAsState()
+    val autoSwitchTelephoto by viewModel.autoSwitchTelephoto.collectAsState()
+    val aiBestShotEnabled by viewModel.aiBestShotEnabled.collectAsState()
+    var activeReferenceClone by remember { mutableStateOf<AiReferenceCloneStyle?>(null) }
+    var liveAmbientLuma by remember { mutableFloatStateOf(0.55f) }
+    LaunchedEffect(hardwareProfile) {
+        VisionAdvisorClient.configureDeviceUploadProfile(
+            maxEdge = hardwareProfile.aiUploadMaxEdge,
+            jpegQuality = hardwareProfile.aiUploadJpegQuality
+        )
+        VisionAdvisorClient.prewarmConnections()
+    }
     // Full-screen white illumination for the front camera. One state gates
     // the shutter and shows the overlay.
     var screenFlashActive by remember { mutableStateOf(false) }
@@ -2699,6 +2720,21 @@ fun CameraActiveScreen(
         val snapshotProviderRef = remember { mutableStateOf<(() -> Bitmap?)?>(null) }
         var aiFramingState by remember { mutableStateOf(AiFramingUiState()) }
         var ghostState by remember { mutableStateOf(GhostOverlayState()) }
+        LaunchedEffect(ghostState.bitmap) {
+            val bmp = ghostState.bitmap
+            if (bmp == null || bmp.isRecycled) {
+                activeReferenceClone = null
+            } else {
+                val isIdRef = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+                val cloned = withContext(Dispatchers.Default) {
+                    AiReferenceClient.extractReferenceStyle(bmp, isIdRef)
+                }
+                activeReferenceClone = cloned
+                if (aiFramingState.autoFilterMode != AutoFilterMode.OFF) {
+                    runCatching { viewModel.setLook(cloned.recommendedLookId) }
+                }
+            }
+        }
         var beforeScanBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
         val aiContext = LocalContext.current
         val subjectTracker = remember(aiContext) { AiSubjectTracker(aiContext.applicationContext) }
@@ -2706,6 +2742,49 @@ fun CameraActiveScreen(
             onDispose { subjectTracker.close() }
         }
         val levelState by rememberLevelState(enabled = true)
+        val scoutBuffer = remember { ScoutPrevFrameHolder() }
+        androidx.compose.runtime.DisposableEffect(scoutBuffer) {
+            onDispose { scoutBuffer.clear() }
+        }
+        val latestLevelForMotion by androidx.compose.runtime.rememberUpdatedState(levelState)
+        val gyroMotionHistory = remember { ArrayDeque<Triple<Long, Float, Float>>() }
+        LaunchedEffect(Unit) {
+            while (true) {
+                val nowMs = System.currentTimeMillis()
+                val curLvl = latestLevelForMotion
+                gyroMotionHistory.addLast(Triple(nowMs, curLvl.yawDegrees, curLvl.pitchDegrees))
+                while (gyroMotionHistory.size > 12 || (gyroMotionHistory.isNotEmpty() && nowMs - gyroMotionHistory.first().first > 1650L)) {
+                    gyroMotionHistory.removeFirst()
+                }
+                kotlinx.coroutines.delay(180L)
+            }
+        }
+        val computeCurrentMotionIntent: () -> eu.indukto.zoombox.ai.AiMotionIntent = {
+            val first = gyroMotionHistory.firstOrNull()
+            val last = gyroMotionHistory.lastOrNull()
+            if (first == null || last == null) {
+                eu.indukto.zoombox.ai.AiMotionIntent("USER_HOLDING_STEADY_ON_INTENDED_SCENE", 0f, 0f, true)
+            } else {
+                var dy = last.second - first.second
+                while (dy > 180f) dy -= 360f
+                while (dy < -180f) dy += 360f
+                val dp = last.third - first.third
+                val steady = kotlin.math.abs(dy) <= 3.8f && kotlin.math.abs(dp) <= 3.8f
+                val summary = when {
+                    steady -> "USER_HOLDING_STEADY_ON_INTENDED_SCENE"
+                    kotlin.math.abs(dy) >= kotlin.math.abs(dp) && dy > 7.5f ->
+                        String.format(java.util.Locale.US, "USER_PANNING_RIGHT (+%.0fdeg toward right side)", dy)
+                    kotlin.math.abs(dy) >= kotlin.math.abs(dp) && dy < -7.5f ->
+                        String.format(java.util.Locale.US, "USER_PANNING_LEFT (%.0fdeg toward left side)", dy)
+                    dp > 6.5f ->
+                        String.format(java.util.Locale.US, "USER_TILTING_UP (+%.0fdeg toward upper subject/sky)", dp)
+                    dp < -6.5f ->
+                        String.format(java.util.Locale.US, "USER_TILTING_DOWN (%.0fdeg toward foreground/table)", dp)
+                    else -> "USER_ADJUSTING_FINE_COMPOSITION"
+                }
+                eu.indukto.zoombox.ai.AiMotionIntent(summary, dy, dp, steady)
+            }
+        }
         val loadGhostUri: (android.net.Uri?) -> Unit = { uri ->
             if (uri != null) {
                 aiScope.launch(Dispatchers.IO) {
@@ -2754,13 +2833,27 @@ fun CameraActiveScreen(
                 runCatching { ghostFallbackPickerLauncher.launch("image/*") }
             }
         }
+        LaunchedEffect(persistedAutoFilterMode) {
+            if (aiFramingState.autoFilterMode != persistedAutoFilterMode) {
+                aiFramingState = aiFramingState.copy(autoFilterMode = persistedAutoFilterMode)
+            }
+        }
         val applyAiRecommendation: (AiFramingResult) -> Unit = { cur ->
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             if (aiFramingState.soundFxEnabled) {
                 aiScope.launch { AiSoundFx.playTing() }
             }
             if (aiFramingState.autoZoomEnabled && !isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
-                runCatching { viewModel.setZoom(cur.suggestedZoom.coerceIn(1.25f, 5f)) }
+                val teleThresh = (hardwareProfile.opticalTeleZoomRatio ?: 3.0f) * 0.90f
+                val shouldAutoRebindTele = autoSwitchTelephoto &&
+                    hardwareProfile.hasOpticalTelephoto &&
+                    !hardwareProfile.preferLogicalMultiCamOpticalZoom &&
+                    cur.suggestedZoom >= teleThresh
+                if (shouldAutoRebindTele) {
+                    runCatching { viewModel.selectLensRole(LensRole.TELE, 1.0f) }
+                } else {
+                    runCatching { viewModel.setZoom(cur.suggestedZoom.coerceIn(1.25f, 5f)) }
+                }
             }
             if (aiFramingState.autoZoomEnabled && kotlin.math.abs(cur.suggestedEv) >= 0.2f) {
                 runCatching { viewModel.setExposure(cur.suggestedEv.coerceIn(-2.0f, 2.0f)) }
@@ -2847,19 +2940,39 @@ fun CameraActiveScreen(
                         // before pressing AI Guide — VisionAdvisorClient automatically adds a +42% invisible
                         // outer lookahead margin around the white frame to find the best angle!
                         val scanZoomContext = currentZoomNow.coerceAtLeast(1.0f)
-                        val res = VisionAdvisorClient.analyzeFrame(
-                            bitmap = snap,
-                            currentZoom = scanZoomContext,
-                            anchorYaw = snapYaw,
-                            anchorPitch = snapPitch,
-                            isIndonesian = isId,
-                            learnedStyleHint = learnedHint,
-                            orientationSnapDeg = snapOrient,
-                            intent = currentIntent,
-                            focusPointX = tapped?.x,
-                            focusPointY = tapped?.y,
-                            context = aiContext
+                        val freshScout = aiFramingState.scoutCandidate?.takeIf {
+                            (System.currentTimeMillis() - it.timestampMs) <= 4500L
+                        }
+                        val motionIntentNow = computeCurrentMotionIntent()
+                        val prevSnapPair = scoutBuffer.snapshotCopyIfFresh(
+                            nowMs = System.currentTimeMillis(),
+                            curYaw = snapYaw,
+                            curPitch = snapPitch,
+                            maxAgeMs = 6500L
                         )
+                        val res = try {
+                            VisionAdvisorClient.analyzeFrame(
+                                bitmap = snap,
+                                currentZoom = scanZoomContext,
+                                anchorYaw = snapYaw,
+                                anchorPitch = snapPitch,
+                                isIndonesian = isId,
+                                learnedStyleHint = learnedHint,
+                                orientationSnapDeg = snapOrient,
+                                intent = currentIntent,
+                                focusPointX = tapped?.x,
+                                focusPointY = tapped?.y,
+                                context = aiContext,
+                                directorPreset = aiFramingState.directorPreset,
+                                scoutCandidate = if (tapped == null) freshScout else null,
+                                referenceClone = activeReferenceClone,
+                                previousScoutBitmap = if (tapped == null) prevSnapPair?.first else null,
+                                previousScoutDeltaDeg = prevSnapPair?.second ?: 0f,
+                                motionIntent = motionIntentNow
+                            )
+                        } finally {
+                            prevSnapPair?.first?.let { bmp -> runCatching { if (!bmp.isRecycled) bmp.recycle() } }
+                        }
                         res.fold(
                             onSuccess = { framing ->
                                 // If the user tapped a specific subject, guarantee the box & tracker anchor
@@ -2939,9 +3052,16 @@ fun CameraActiveScreen(
                                 if (!isFrontCamera && selectedLensRole == LensRole.PRIMARY) {
                                     runCatching { viewModel.setZoom(1.0f) }
                                 }
+                                val lensEnhancedFraming = VisionAdvisorClient.computeSmartLensSuggestion(
+                                    result = anchoredFraming,
+                                    hasUltrawide = hardwareProfile.hasUltrawide,
+                                    hasOpticalTele = hardwareProfile.hasOpticalTelephoto,
+                                    activeLensRole = selectedLensRole,
+                                    isIndonesian = isId
+                                )
                                 aiFramingState = aiFramingState.copy(
                                     stage = AiFlowStage.ALIGN_CAMERA,
-                                    result = anchoredFraming,
+                                    result = lensEnhancedFraming,
                                     trackedCenterX = if (isOpenScenicGyroOnly) null else anchoredFraming.box.centerX,
                                     trackedCenterY = if (isOpenScenicGyroOnly) null else anchoredFraming.box.centerY,
                                     trackedWidth = if (isOpenScenicGyroOnly) null else anchoredFraming.box.width,
@@ -3107,38 +3227,57 @@ fun CameraActiveScreen(
         // (golden hour, low-light moody, backlit sunlit spill, cool daylight, lush foliage)
         // with 2-reading hysteresis so the preview smoothly crossfades without flickering.
         LaunchedEffect(
-            aiFramingState.autoFilterEnabled,
+            aiFramingState.autoFilterMode,
             aiFramingState.stage,
             selectedPhoto,
             showPresetPicker,
             showFeatureHubSheet
         ) {
-            if (!aiFramingState.autoFilterEnabled ||
-                aiFramingState.stage != AiFlowStage.IDLE ||
-                selectedPhoto != null ||
-                showPresetPicker ||
-                showFeatureHubSheet
-            ) return@LaunchedEffect
+            if (selectedPhoto != null || showPresetPicker || showFeatureHubSheet) return@LaunchedEffect
             var pendingLook: String? = null
             var pendingStreak = 0
             kotlinx.coroutines.delay(900L)
             while (true) {
                 val snap = withContext(Dispatchers.Main) { snapshotProviderRef.value?.invoke() }
                 if (snap != null) {
-                    val (recLookId, _) = withContext(Dispatchers.Default) {
-                        VisionAdvisorClient.analyzeAndRecommendLiveLook(snap)
+                    val luma = withContext(Dispatchers.Default) {
+                        VisionAdvisorClient.measureAverageLuma(snap)
                     }
-                    if (recLookId == pendingLook) {
-                        pendingStreak++
-                    } else {
-                        pendingLook = recLookId
-                        pendingStreak = 1
+                    liveAmbientLuma = luma
+                    if (aiFramingState.liveScoutEnabled && aiFramingState.stage == AiFlowStage.IDLE) {
+                        val isIdScout = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+                        val spotted = withContext(Dispatchers.Default) {
+                            VisionAdvisorClient.scoutLiveFrameOffline(
+                                bitmap = snap,
+                                context = aiContext,
+                                isIndonesian = isIdScout,
+                                directorPreset = aiFramingState.directorPreset
+                            )
+                        }
+                        aiFramingState = aiFramingState.copy(scoutCandidate = spotted)
+                        withContext(Dispatchers.Default) {
+                            val curLvl = latestLevelForMotion
+                            scoutBuffer.updateFromPreview(snap, curLvl.yawDegrees, curLvl.pitchDegrees)
+                        }
                     }
-                    if (pendingStreak >= 2 && viewModel.activeLookId.value != recLookId) {
-                        runCatching { viewModel.setLook(recLookId) }
+                    if (aiFramingState.autoFilterMode == AutoFilterMode.ALWAYS_ON &&
+                        aiFramingState.stage == AiFlowStage.IDLE
+                    ) {
+                        val (recLookId, _) = withContext(Dispatchers.Default) {
+                            VisionAdvisorClient.analyzeAndRecommendLiveLook(snap)
+                        }
+                        if (recLookId == pendingLook) {
+                            pendingStreak++
+                        } else {
+                            pendingLook = recLookId
+                            pendingStreak = 1
+                        }
+                        if (pendingStreak >= 2 && viewModel.activeLookId.value != recLookId) {
+                            runCatching { viewModel.setLook(recLookId) }
+                        }
                     }
                 }
-                kotlinx.coroutines.delay(2000L)
+                kotlinx.coroutines.delay(1800L)
             }
         }
 
@@ -3170,12 +3309,14 @@ fun CameraActiveScreen(
                 aiFramingState.stage != AiFlowStage.PICK_SUBJECT &&
                 aiFramingState.stage != AiFlowStage.DRAW_YOUR_FRAME &&
                 !showExpSlider && !showTempSlider && !showPresetPicker && selectedPhoto == null,
+            evRangeLimit = hardwareProfile.evSliderRangeLimit,
             activeLut = previewLut,
             onImageCapture = { activeImageCapture = it },
             onCameraReady = { activeCamera = it },
             onFlingFired = { direction ->
-                if (aiFramingState.autoFilterEnabled) {
-                    aiFramingState = aiFramingState.copy(autoFilterEnabled = false)
+                if (aiFramingState.autoFilterMode == AutoFilterMode.ALWAYS_ON) {
+                    viewModel.setAutoFilterMode(AutoFilterMode.AI_ONLY)
+                    aiFramingState = aiFramingState.copy(autoFilterMode = AutoFilterMode.AI_ONLY)
                 }
                 viewModel.cycleLook(direction)
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -3189,6 +3330,84 @@ fun CameraActiveScreen(
             onZoomOvershoot = { zoomOvershoot.value = it },
             onSnapshotProviderReady = { snapshotProviderRef.value = it }
         )
+
+        // Low-Light Hand-Stability Warning (triggers only when dim + shaking, disappears immediately when steady)
+        val showLowLightWarning = selectedPhoto == null &&
+            !showPresetPicker &&
+            !showFeatureHubSheet &&
+            liveAmbientLuma < 0.24f &&
+            (!levelState.isHandSteady || levelState.shakeLevel > hardwareProfile.lowLightSteadyThreshold)
+        AnimatedVisibility(
+            visible = showLowLightWarning,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(260)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 12.dp)
+        ) {
+            val isIdLow = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xCC1C1406))
+                    .border(1.dp, Color(0xAAFBBF24), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = if (isIdLow) "🌙 Cahaya rendah — tahan stabil" else "🌙 Low light — hold steady",
+                    color = Color(0xFFFDE68A),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
+
+        // Hybrid Offline-to-Online AI Live Scout Pill (YOLO11n+22-Pocket -> direct Online Vision AI handoff)
+        val liveScout = aiFramingState.scoutCandidate
+        val showScoutPill = aiFramingState.liveScoutEnabled &&
+            aiFramingState.stage == AiFlowStage.IDLE &&
+            liveScout != null &&
+            !showLowLightWarning &&
+            selectedPhoto == null &&
+            !showPresetPicker &&
+            !showFeatureHubSheet
+        AnimatedVisibility(
+            visible = showScoutPill,
+            enter = fadeIn(tween(240)),
+            exit = fadeOut(tween(220)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 12.dp)
+        ) {
+            liveScout?.let { sc ->
+                val scoutMm = (23f * sc.suggestedZoom + 0.5f).toInt().coerceAtLeast(23)
+                val isIdPill = AppLanguage.getCurrent(aiContext) == AppLanguage.INDONESIAN
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xD910151F))
+                        .border(1.dp, Color(0xCCFACC15), RoundedCornerShape(999.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            runAiAnalyze(null)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = if (isIdPill) {
+                            "✨ ${sc.subjectName} • ${scoutMm}mm • Bidik AI"
+                        } else {
+                            "✨ ${sc.subjectName} • ${scoutMm}mm • Launch AI"
+                        },
+                        color = Color(0xFFFEF08A),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
 
         // Seamless 1.0x freeze-frame cover during manual ZoomBox hardware-zoom capture
         manualZoomFreezeCover?.let { frozen ->
@@ -3502,6 +3721,27 @@ fun CameraActiveScreen(
                 val cur = aiFramingState.result ?: return@AiViewfinderOverlay
                 applyAiRecommendation(cur)
             },
+            onSwitchAlignSubject = { subIdx ->
+                val cur = aiFramingState.result ?: return@AiViewfinderOverlay
+                val safeSub = subIdx.coerceIn(0, cur.subjects.lastIndex)
+                if (safeSub != cur.selectedSubjectIndex) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val updated = cur.copy(
+                        selectedSubjectIndex = safeSub,
+                        selectedAngleIndex = 0
+                    )
+                    aiFramingState = aiFramingState.copy(result = updated)
+                }
+            },
+            onLockSubject = { subIdx ->
+                val cur = aiFramingState.result ?: return@AiViewfinderOverlay
+                val safeSub = subIdx.coerceIn(0, cur.subjects.lastIndex)
+                val updated = cur.copy(
+                    selectedSubjectIndex = safeSub,
+                    selectedAngleIndex = 0
+                )
+                applyAiRecommendation(updated)
+            },
             onSelectAngle = { idx ->
                 val cur = aiFramingState.result ?: return@AiViewfinderOverlay
                 val safeIdx = idx.coerceIn(0, cur.angles.lastIndex)
@@ -3531,6 +3771,11 @@ fun CameraActiveScreen(
                     autoShutterProgress = 0f,
                     autoEvApplied = null
                 )
+            },
+            activeLensRole = selectedLensRole,
+            onSwitchLens = { targetRole ->
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                runCatching { viewModel.selectLensRole(targetRole, 1.0f) }
             },
             onOpenInfo = {
                 aiFramingState = aiFramingState.copy(showInfoDialog = true)
@@ -3907,12 +4152,15 @@ fun CameraActiveScreen(
                     val capturedRot = viewModel.physicalRotation.value
 
                     val fireCapture: (Boolean) -> Unit = { hwZoomed ->
-                        triggerImageCapture(
-                            context = context,
-                            imageCapture = captureDevice,
-                            executor = mainExecutor,
-                            targetRotation = capturedRot,
-                            onCaptured = { rawFile ->
+                        val wasAiAtShutter = aiFramingState.stage == AiFlowStage.LOCKED ||
+                            aiFramingState.stage == AiFlowStage.ALIGN_CAMERA ||
+                            aiFramingState.showBoxOverlay
+                        val runBestShotBurst = wasAiAtShutter &&
+                            aiBestShotEnabled &&
+                            !rawModeEnabled &&
+                            !doubleExposureActive &&
+                            hardwareProfile.totalRamGb >= 6
+                        val finalizeCapturedFile: (java.io.File) -> Unit = { rawFile ->
                                 val wasAiActive = aiFramingState.stage == AiFlowStage.LOCKED ||
                                     aiFramingState.stage == AiFlowStage.ALIGN_CAMERA ||
                                     aiFramingState.showBoxOverlay
@@ -3963,16 +4211,53 @@ fun CameraActiveScreen(
                                         autoEvApplied = null
                                     )
                                 }
-                            },
-                            onCaptureError = { exc ->
-                                if (hwZoomed) {
-                                    runCatching { hwCam?.cameraControl?.setZoomRatio(1.0f) }
-                                }
-                                manualZoomFreezeCover = null
-                                Log.e("CameraActiveScreen", "Capture failed", exc)
-                                viewModel.endCapture()
+                        }
+                        val onCapErr: (androidx.camera.core.ImageCaptureException) -> Unit = { exc ->
+                            if (hwZoomed) {
+                                runCatching { hwCam?.cameraControl?.setZoomRatio(1.0f) }
                             }
-                        )
+                            manualZoomFreezeCover = null
+                            Log.e("CameraActiveScreen", "Capture failed", exc)
+                            viewModel.endCapture()
+                        }
+                        if (runBestShotBurst) {
+                            triggerImageCapture(
+                                context = context,
+                                imageCapture = captureDevice,
+                                executor = mainExecutor,
+                                targetRotation = capturedRot,
+                                onCaptured = { frame1 ->
+                                    aiScope.launch {
+                                        kotlinx.coroutines.delay(95L)
+                                        triggerImageCapture(
+                                            context = context,
+                                            imageCapture = captureDevice,
+                                            executor = mainExecutor,
+                                            targetRotation = capturedRot,
+                                            onCaptured = { frame2 ->
+                                                aiScope.launch {
+                                                    val winner = withContext(Dispatchers.Default) {
+                                                        AiBestShotSelector.pickSharpestAndClean(listOf(frame1, frame2))
+                                                    }
+                                                    finalizeCapturedFile(winner)
+                                                }
+                                            },
+                                            onCaptureError = { _ -> finalizeCapturedFile(frame1) }
+                                        )
+                                    }
+                                },
+                                onCaptureError = onCapErr
+                            )
+                        } else {
+                            triggerImageCapture(
+                                context = context,
+                                imageCapture = captureDevice,
+                                executor = mainExecutor,
+                                targetRotation = capturedRot,
+                                onCaptured = finalizeCapturedFile,
+                                onCaptureError = onCapErr
+                            )
+                        }
                     }
 
                     val isAiShotNow = aiFramingState.stage == AiFlowStage.LOCKED ||
@@ -4626,17 +4911,69 @@ fun CameraActiveScreen(
                                 }
                             )
                         }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AiDirectorPreset.entries.forEach { preset ->
+                                val sel = aiFramingState.directorPreset == preset
+                                Box(
+                                    modifier = Modifier
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .background(if (sel) Color(0xFFEAB308) else Color(0xFF1F222A))
+                                        .border(
+                                            1.dp,
+                                            if (sel) Color(0xFFFDE047) else Color.White.copy(alpha = 0.16f),
+                                            RoundedCornerShape(15.dp)
+                                        )
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            aiFramingState = aiFramingState.copy(directorPreset = preset)
+                                        }
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isIdHub) preset.labelId else preset.labelEn,
+                                        color = if (sel) Color(0xFF141106) else Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             FeatureHubTile(
-                                label = if (isIdHub) "Filter Otomatis" else "Auto Filter",
+                                label = "AI Live Scout",
                                 icon = Icons.Rounded.AutoAwesome,
-                                active = aiFramingState.autoFilterEnabled,
+                                active = aiFramingState.liveScoutEnabled,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val next = !aiFramingState.liveScoutEnabled
                                     aiFramingState = aiFramingState.copy(
-                                        autoFilterEnabled = !aiFramingState.autoFilterEnabled
+                                        liveScoutEnabled = next,
+                                        scoutCandidate = if (next) aiFramingState.scoutCandidate else null
                                     )
+                                }
+                            )
+                            FeatureHubTile(
+                                label = if (isIdHub) {
+                                    "Filter: ${aiFramingState.autoFilterMode.labelId}"
+                                } else {
+                                    "Filter: ${aiFramingState.autoFilterMode.labelEn}"
+                                },
+                                icon = Icons.Rounded.AutoAwesome,
+                                active = aiFramingState.autoFilterMode != AutoFilterMode.OFF,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val nextMode = viewModel.cycleAutoFilterMode()
+                                    aiFramingState = aiFramingState.copy(autoFilterMode = nextMode)
                                 }
                             )
                             FeatureHubTile(
@@ -4685,8 +5022,9 @@ fun CameraActiveScreen(
                     activeLookId = activeLookId,
                     onSelectLook = { lookId ->
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (aiFramingState.autoFilterEnabled) {
-                            aiFramingState = aiFramingState.copy(autoFilterEnabled = false)
+                        if (aiFramingState.autoFilterMode == AutoFilterMode.ALWAYS_ON) {
+                            viewModel.setAutoFilterMode(AutoFilterMode.AI_ONLY)
+                            aiFramingState = aiFramingState.copy(autoFilterMode = AutoFilterMode.AI_ONLY)
                         }
                         viewModel.setLook(lookId)
                         showPresetPicker = false
@@ -5204,5 +5542,63 @@ private fun FeatureHubTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+
+/**
+ * Lightweight in-RAM holder for the previous Live Scout preview frame (<= 320px, never written to disk)
+ * used by TerasFrame v4.2.1 Dual-Frame Comparative AI.
+ */
+private class ScoutPrevFrameHolder {
+    @Volatile
+    private var bitmap: android.graphics.Bitmap? = null
+    @Volatile
+    private var yawDeg: Float = 0f
+    @Volatile
+    private var pitchDeg: Float = 0f
+    @Volatile
+    private var timestampMs: Long = 0L
+
+    @Synchronized
+    fun updateFromPreview(src: android.graphics.Bitmap, yaw: Float, pitch: Float) {
+        if (src.isRecycled || src.width < 32 || src.height < 32) return
+        val maxEdge = maxOf(src.width, src.height)
+        val scale = (320f / maxEdge.toFloat()).coerceAtMost(1f)
+        val tw = (src.width * scale).toInt().coerceAtLeast(32)
+        val th = (src.height * scale).toInt().coerceAtLeast(32)
+        val small = runCatching { android.graphics.Bitmap.createScaledBitmap(src, tw, th, true) }.getOrNull() ?: return
+        val old = bitmap
+        bitmap = small
+        yawDeg = yaw
+        pitchDeg = pitch
+        timestampMs = System.currentTimeMillis()
+        if (old != null && old !== small && !old.isRecycled) {
+            runCatching { old.recycle() }
+        }
+    }
+
+    @Synchronized
+    fun snapshotCopyIfFresh(nowMs: Long, curYaw: Float, curPitch: Float, maxAgeMs: Long): Pair<android.graphics.Bitmap, Float>? {
+        val bmp = bitmap ?: return null
+        if (bmp.isRecycled || (nowMs - timestampMs) > maxAgeMs) return null
+        val cfg = bmp.config ?: android.graphics.Bitmap.Config.ARGB_8888
+        val copy = runCatching { bmp.copy(cfg, false) }.getOrNull() ?: return null
+        var dy = curYaw - yawDeg
+        while (dy > 180f) dy -= 360f
+        while (dy < -180f) dy += 360f
+        val dp = curPitch - pitchDeg
+        val deltaDeg = kotlin.math.hypot(dy.toDouble(), dp.toDouble()).toFloat()
+        return copy to deltaDeg
+    }
+
+    @Synchronized
+    fun clear() {
+        val old = bitmap
+        bitmap = null
+        timestampMs = 0L
+        if (old != null && !old.isRecycled) {
+            runCatching { old.recycle() }
+        }
     }
 }

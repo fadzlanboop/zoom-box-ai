@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -251,6 +252,7 @@ fun CameraPreviewView(
     previewPaused: Boolean = false,
     zoomEnabled: Boolean = true,
     tapToMeterEnabled: Boolean = true,
+    evRangeLimit: Float = 2.5f,
     renderParams: RetroRenderParams = RetroRenderParams(),
     activeLut: CubeLut? = null,
     useFilteredPreview: Boolean = true,
@@ -812,12 +814,18 @@ fun CameraPreviewView(
     var tapMeterEvLabel by remember { mutableStateOf<String?>(null) }
     var tapMeterNonce by remember { mutableIntStateOf(0) }
     var hardwareTapEvIndex by remember { mutableIntStateOf(0) }
+    var tapMeterLocked by remember { mutableStateOf(false) }
+    var tapMeterEvFraction by remember { mutableFloatStateOf(0.5f) }
+    var tapMeterSliderSupported by remember { mutableStateOf(false) }
     val tapRingScale = remember { Animatable(1f) }
 
     LaunchedEffect(camera) {
         hardwareTapEvIndex = 0
         tapMeterOffset = null
         tapMeterEvLabel = null
+        tapMeterLocked = false
+        tapMeterEvFraction = 0.5f
+        tapMeterSliderSupported = false
         camera?.let { c ->
             try { c.cameraControl.setZoomRatio(1.0f) }
             catch (e: Exception) { Log.e("CameraPreviewView", "Error resetting zoom", e) }
@@ -826,13 +834,15 @@ fun CameraPreviewView(
         }
     }
 
-    LaunchedEffect(tapMeterNonce) {
+    LaunchedEffect(tapMeterNonce, tapMeterLocked) {
         if (tapMeterNonce == 0) return@LaunchedEffect
-        tapRingScale.snapTo(1.32f)
+        tapRingScale.snapTo(if (tapMeterLocked) 1.38f else 1.28f)
         tapRingScale.animateTo(1.0f, tween(190, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
-        delay(2600L)
-        tapMeterOffset = null
-        tapMeterEvLabel = null
+        if (!tapMeterLocked) {
+            delay(3400L)
+            tapMeterOffset = null
+            tapMeterEvLabel = null
+        }
     }
 
     // Exposure is software-only: the slider grades through RetroRenderParams
@@ -940,28 +950,65 @@ fun CameraPreviewView(
     val currentOnZoomOvershoot by rememberUpdatedState(onZoomOvershoot)
     val currentZoomEnabled by rememberUpdatedState(zoomEnabled)
     val currentTapToMeterEnabled by rememberUpdatedState(tapToMeterEnabled)
+    val currentEvRangeLimit by rememberUpdatedState(evRangeLimit)
     val currentCamera by rememberUpdatedState(camera)
     val currentBoundFiltered by rememberUpdatedState(boundRouteFiltered)
     val currentStockFallback by rememberUpdatedState(forceStockFallback)
     val touchSlopPx = LocalViewConfiguration.current.touchSlop
     val density = LocalDensity.current
 
-    fun triggerSpotFocusAndMetering(tapPos: Offset, viewW: Float, viewH: Float) {
+    fun applyManualTapEvFraction(newFrac: Float) {
+        val activeCam = currentCamera ?: return
+        val clampedFrac = newFrac.coerceIn(0f, 1f)
+        tapMeterEvFraction = clampedFrac
+        runCatching {
+            val expState = activeCam.cameraInfo.exposureState
+            if (expState.isExposureCompensationSupported) {
+                val step = expState.exposureCompensationStep.toFloat().coerceAtLeast(0.05f)
+                val range = expState.exposureCompensationRange
+                val lim = currentEvRangeLimit.coerceIn(1.5f, 3.0f)
+                val evTarget = (clampedFrac * 2f - 1f) * lim
+                val targetIdx = kotlin.math.round(evTarget / step).toInt()
+                    .coerceIn(range.lower, range.upper)
+                hardwareTapEvIndex = targetIdx
+                val appliedEv = targetIdx * step
+                activeCam.cameraControl.setExposureCompensationIndex(targetIdx)
+                val prefix = if (tapMeterLocked) "🔒 " else "☀ "
+                tapMeterEvLabel = when {
+                    appliedEv <= -0.10f -> String.format(Locale.US, "%s%.1f EV", prefix, appliedEv)
+                    appliedEv >= 0.10f -> String.format(Locale.US, "%s+%.1f EV", prefix, appliedEv)
+                    else -> if (tapMeterLocked) "🔒 AF/AE LOCK" else "☀ 0.0 EV"
+                }
+                tapMeterNonce++
+            }
+        }
+    }
+
+    fun triggerSpotFocusAndMetering(
+        tapPos: Offset,
+        viewW: Float,
+        viewH: Float,
+        lockFocusAndExposure: Boolean = false
+    ) {
         val activeCam = currentCamera ?: return
         if (viewW <= 1f || viewH <= 1f) return
         val normX = (tapPos.x / viewW).coerceIn(0.02f, 0.98f)
         val normY = (tapPos.y / viewH).coerceIn(0.02f, 0.98f)
+        tapMeterLocked = lockFocusAndExposure
 
         // 1. Fire tight hardware Spot AF + AE + AWB directly onto the tapped point
         runCatching {
             val factory = SurfaceOrientedMeteringPointFactory(viewW, viewH)
             val afPoint = factory.createPoint(tapPos.x, tapPos.y, 0.10f)
             val aePoint = factory.createPoint(tapPos.x, tapPos.y, 0.06f)
-            val action = FocusMeteringAction.Builder(afPoint, FocusMeteringAction.FLAG_AF)
+            val builder = FocusMeteringAction.Builder(afPoint, FocusMeteringAction.FLAG_AF)
                 .addPoint(aePoint, FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB)
-                .setAutoCancelDuration(8, TimeUnit.SECONDS)
-                .build()
-            activeCam.cameraControl.startFocusAndMetering(action)
+            if (lockFocusAndExposure) {
+                builder.disableAutoCancel()
+            } else {
+                builder.setAutoCancelDuration(8, TimeUnit.SECONDS)
+            }
+            activeCam.cameraControl.startFocusAndMetering(builder.build())
         }
 
         // 2. Active Spot-Priority Highlight/Shadow Hardware EV Compensation
@@ -973,33 +1020,32 @@ fun CameraPreviewView(
                 normalPreviewView.bitmap ?: lutPreviewView.bitmap
             }
             val expState = activeCam.cameraInfo.exposureState
+            tapMeterSliderSupported = expState.isExposureCompensationSupported
             if (bmp != null && expState.isExposureCompensationSupported) {
                 val step = expState.exposureCompensationStep.toFloat().coerceAtLeast(0.05f)
                 val range = expState.exposureCompensationRange
+                val lim = currentEvRangeLimit.coerceIn(1.5f, 3.0f)
                 val spotStats = analyzeTapSpotLuminance(bmp, normX, normY)
                 val delta = spotStats.spotLuma - spotStats.frameLuma
                 val currentEv = hardwareTapEvIndex * step
 
                 val targetEv = when {
-                    // Bright / blown-out highlight spot (e.g. sunny doorway/window from dark room)
                     spotStats.spotLuma >= 0.68f && (delta >= 0.12f || spotStats.highlightFrac >= 0.30f) -> {
-                        val drop = ((spotStats.spotLuma - 0.50f) * 3.8f + spotStats.highlightFrac * 1.15f).coerceIn(0.6f, 2.5f)
+                        val drop = ((spotStats.spotLuma - 0.50f) * 3.8f + spotStats.highlightFrac * 1.15f).coerceIn(0.6f, lim)
                         if (currentEv < -0.2f) {
-                            (currentEv - (drop * 0.45f)).coerceIn(-2.8f, -0.6f)
+                            (currentEv - (drop * 0.45f)).coerceIn(-lim, -0.6f)
                         } else {
                             -drop
                         }
                     }
-                    // Dark shadow spot inside a bright frame
                     spotStats.spotLuma <= 0.32f && delta <= -0.12f -> {
-                        val lift = ((0.46f - spotStats.spotLuma) * 3.0f).coerceIn(0.5f, 1.8f)
+                        val lift = ((0.46f - spotStats.spotLuma) * 3.0f).coerceIn(0.5f, (lim * 0.78f).coerceAtMost(2.0f))
                         if (currentEv > 0.2f) {
-                            (currentEv + (lift * 0.40f)).coerceIn(0.5f, 2.0f)
+                            (currentEv + (lift * 0.40f)).coerceIn(0.5f, lim)
                         } else {
                             lift
                         }
                     }
-                    // Balanced mid-tone tap -> reset cleanly to neutral 0 EV
                     else -> 0f
                 }
 
@@ -1007,12 +1053,16 @@ fun CameraPreviewView(
                     .coerceIn(range.lower, range.upper)
                 hardwareTapEvIndex = targetIdx
                 appliedEvFloat = targetIdx * step
+                tapMeterEvFraction = ((appliedEvFloat / lim) * 0.5f + 0.5f).coerceIn(0f, 1f)
                 activeCam.cameraControl.setExposureCompensationIndex(targetIdx)
             }
         }
 
         tapMeterOffset = tapPos
         tapMeterEvLabel = when {
+            lockFocusAndExposure && appliedEvFloat <= -0.15f -> String.format(Locale.US, "🔒 %.1f EV", appliedEvFloat)
+            lockFocusAndExposure && appliedEvFloat >= 0.15f -> String.format(Locale.US, "🔒 +%.1f EV", appliedEvFloat)
+            lockFocusAndExposure -> "🔒 AF/AE LOCK"
             appliedEvFloat <= -0.15f -> String.format(Locale.US, "☀ %.1f EV", appliedEvFloat)
             appliedEvFloat >= 0.15f -> String.format(Locale.US, "☀ +%.1f EV", appliedEvFloat)
             else -> "AF/AE"
@@ -1053,6 +1103,21 @@ fun CameraPreviewView(
                 var lastTick = tickIndexOf(ZoomBoxCalculator.clampZoom(runningZoom))
                 var lastSentZoom = ZoomBoxCalculator.clampZoom(runningZoom)
                 var didZoomMove = false
+                val activeReticle = tapMeterOffset
+                val sliderSideSign = if (activeReticle != null && activeReticle.x > size.width * 0.76f) -1f else 1f
+                val sliderTrackHalfPx = with(density) { 54.dp.toPx() }
+                val sliderHitPadX = with(density) { 44.dp.toPx() }
+                val sliderHitPadY = with(density) { 78.dp.toPx() }
+                val sliderCenterX = if (activeReticle != null) {
+                    activeReticle.x + sliderSideSign * with(density) { 48.dp.toPx() }
+                } else -9999f
+                val startedOnEvSlider = currentTapToMeterEnabled &&
+                    tapMeterSliderSupported &&
+                    activeReticle != null &&
+                    kotlin.math.abs(downPos.x - sliderCenterX) <= sliderHitPadX &&
+                    kotlin.math.abs(downPos.y - activeReticle.y) <= sliderHitPadY
+                var didEvDrag = false
+                var runningEvFrac = tapMeterEvFraction
 
                 do {
                     val event = awaitPointerEvent(PointerEventPass.Main)
@@ -1065,6 +1130,15 @@ fun CameraPreviewView(
                         if (distSq > maxMoveSq) maxMoveSq = distSq
                     }
                     if (pointers.isEmpty()) break
+                    if (startedOnEvSlider && pointers.size == 1 && maxMoveSq > slopSq * 0.35f) {
+                        val dy = -event.calculatePan().y
+                        if (dy != 0f) {
+                            didEvDrag = true
+                            runningEvFrac = (runningEvFrac + dy / (sliderTrackHalfPx * 2.2f)).coerceIn(0f, 1f)
+                            applyManualTapEvFraction(runningEvFrac)
+                        }
+                        continue
+                    }
                     if (!currentZoomEnabled) continue
 
                     val newZoom = if (pointers.size >= 2) {
@@ -1111,10 +1185,24 @@ fun CameraPreviewView(
                         currentOnZoomChanged(restingCommitted)
                     }
                     currentOnZoomOvershoot(0f)
-                } else {
+                } else if (!didEvDrag) {
                     val elapsedMs = android.os.SystemClock.uptimeMillis() - downTimeMs
-                    if (currentTapToMeterEnabled && !sawMultiTouch && maxMoveSq <= slopSq && elapsedMs < 380L) {
-                        triggerSpotFocusAndMetering(downPos, size.width.toFloat(), heightPx)
+                    if (currentTapToMeterEnabled && !sawMultiTouch && maxMoveSq <= slopSq) {
+                        if (elapsedMs >= 450L) {
+                            triggerSpotFocusAndMetering(
+                                tapPos = downPos,
+                                viewW = size.width.toFloat(),
+                                viewH = heightPx,
+                                lockFocusAndExposure = true
+                            )
+                        } else {
+                            triggerSpotFocusAndMetering(
+                                tapPos = downPos,
+                                viewW = size.width.toFloat(),
+                                viewH = heightPx,
+                                lockFocusAndExposure = false
+                            )
+                        }
                     }
                 }
             }
@@ -1148,13 +1236,15 @@ fun CameraPreviewView(
                 modifier = Modifier.fillMaxSize()
             )
         }
-        // Sleek Tap-to-Focus & Spot-Priority Metering Reticle
+        // Sleek Tap-to-Focus + Vertical EV Sun Slider + Long-Press AF/AE Lock Reticle
         tapMeterOffset?.let { pos ->
             val ringScale = tapRingScale.value
-            val ringCol = Color(0xFFFBBF24)
+            val ringCol = if (tapMeterLocked) Color(0xFF4ADE80) else Color(0xFFFBBF24)
+            val evFrac = tapMeterEvFraction
+            val showEvSlider = tapMeterSliderSupported
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val baseRadius = 28.dp.toPx() * ringScale
-                val strokeW = 1.8.dp.toPx()
+                val strokeW = (if (tapMeterLocked) 2.2f else 1.8f).dp.toPx()
                 val tickLen = 6.dp.toPx()
                 drawCircle(
                     color = Color.Black.copy(alpha = 0.35f),
@@ -1168,14 +1258,39 @@ fun CameraPreviewView(
                     center = pos,
                     style = Stroke(width = strokeW)
                 )
-                // 4 subtle pro-camera inner reticle ticks
                 drawLine(ringCol, Offset(pos.x, pos.y - baseRadius), Offset(pos.x, pos.y - baseRadius + tickLen), strokeW)
                 drawLine(ringCol, Offset(pos.x, pos.y + baseRadius), Offset(pos.x, pos.y + baseRadius - tickLen), strokeW)
                 drawLine(ringCol, Offset(pos.x - baseRadius, pos.y), Offset(pos.x - baseRadius + tickLen, pos.y), strokeW)
                 drawLine(ringCol, Offset(pos.x + baseRadius, pos.y), Offset(pos.x + baseRadius - tickLen, pos.y), strokeW)
+
+                if (showEvSlider) {
+                    val sideSign = if (pos.x > size.width * 0.76f) -1f else 1f
+                    val trackX = (pos.x + sideSign * 46.dp.toPx()).coerceIn(14.dp.toPx(), size.width - 14.dp.toPx())
+                    val trackHalf = 52.dp.toPx()
+                    val topY = (pos.y - trackHalf).coerceAtLeast(18.dp.toPx())
+                    val botY = (pos.y + trackHalf).coerceAtMost(size.height - 18.dp.toPx())
+                    val knobY = botY - evFrac * (botY - topY)
+                    // Track shadow + amber line
+                    drawLine(
+                        color = Color.Black.copy(alpha = 0.42f),
+                        start = Offset(trackX, topY),
+                        end = Offset(trackX, botY),
+                        strokeWidth = 3.5.dp.toPx()
+                    )
+                    drawLine(
+                        color = ringCol.copy(alpha = 0.55f),
+                        start = Offset(trackX, topY),
+                        end = Offset(trackX, botY),
+                        strokeWidth = 1.6.dp.toPx()
+                    )
+                    // Sun knob (center circle + 4 tiny rays)
+                    val sunR = 5.5.dp.toPx()
+                    drawCircle(color = Color.Black.copy(alpha = 0.55f), radius = sunR + 2.dp.toPx(), center = Offset(trackX, knobY))
+                    drawCircle(color = ringCol, radius = sunR, center = Offset(trackX, knobY))
+                }
             }
             tapMeterEvLabel?.let { label ->
-                val badgeOffsetX = with(density) { (pos.x - 36.dp.toPx()).toInt().coerceAtLeast(8) }
+                val badgeOffsetX = with(density) { (pos.x - 42.dp.toPx()).toInt().coerceAtLeast(8) }
                 val badgeOffsetY = with(density) { (pos.y + 36.dp.toPx()).toInt().coerceAtLeast(8) }
                 Text(
                     text = label,
@@ -1184,7 +1299,7 @@ fun CameraPreviewView(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .offset { IntOffset(badgeOffsetX, badgeOffsetY) }
-                        .background(Color.Black.copy(alpha = 0.62f), RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(999.dp))
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 )
             }

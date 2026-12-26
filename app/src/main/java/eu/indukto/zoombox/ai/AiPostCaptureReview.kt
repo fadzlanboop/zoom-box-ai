@@ -5,11 +5,13 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import java.io.File
+import java.io.FileOutputStream
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -85,6 +87,8 @@ fun AiPostCaptureReviewDialog(
     var showPolaroidFrame by remember { mutableStateOf(false) }
     var isSavingFrame by remember { mutableStateOf(false) }
     var savedMessage by remember { mutableStateOf<String?>(null) }
+    var isAutoFixing by remember { mutableStateOf(false) }
+    var autoFixedFile by remember { mutableStateOf<File?>(null) }
 
     val framing = session.framing
     val compositionLabel = framing?.let { if (isIndonesian) it.rule.labelId else it.rule.labelEn }
@@ -384,9 +388,121 @@ fun AiPostCaptureReviewDialog(
                     fontWeight = FontWeight.ExtraBold
                 )
             }
+
+            if (session.afterFile != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (autoFixedFile != null) Color(0xFF143322) else Color(0xFF1E222B))
+                        .border(
+                            1.dp,
+                            if (autoFixedFile != null) ReviewGreen else ReviewYellow.copy(alpha = 0.55f),
+                            RoundedCornerShape(14.dp)
+                        )
+                        .clickable(enabled = !isAutoFixing) {
+                            val src = session.afterFile
+                            isAutoFixing = true
+                            scope.launch {
+                                val fixed = withContext(Dispatchers.Default) {
+                                    autoFixCapturedPhoto(context, src)
+                                }
+                                isAutoFixing = false
+                                if (fixed != null) {
+                                    autoFixedFile = fixed
+                                    savedMessage = if (isIndonesian) {
+                                        "✨ Foto dirapikan (Auto-Straighten & Smart Crop) dan disimpan!"
+                                    } else {
+                                        "✨ Photo auto-fixed (Straighten & Smart Crop) and saved!"
+                                    }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = when {
+                            isAutoFixing -> if (isIndonesian) "Merapikan komposisi..." else "Auto-fixing composition..."
+                            autoFixedFile != null -> if (isIndonesian) "✓ Sudah Dirapikan (Tersimpan di Galeri)" else "✓ Auto-Fixed (Saved to Gallery)"
+                            else -> if (isIndonesian) "✨ 1-Ketuk Rapikan (Luruskan & Smart Crop)" else "✨ 1-Tap Auto-Fix (Straighten & Smart Crop)"
+                        },
+                        color = if (autoFixedFile != null) ReviewGreen else ReviewYellow,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
     }
 }
+
+private fun autoFixCapturedPhoto(context: Context, sourceFile: File): File? = runCatching {
+    if (!sourceFile.exists()) return@runCatching null
+    val src = BitmapFactory.decodeFile(sourceFile.absolutePath) ?: return@runCatching null
+    try {
+        val w = src.width
+        val h = src.height
+        val stepX = (w / 48).coerceAtLeast(2)
+        val stepY = (h / 48).coerceAtLeast(2)
+        var sin2 = 0.0; var cos2 = 0.0
+        for (y in (h / 5) until (h * 4 / 5) step stepY) {
+            for (x in (w / 6) until (w * 5 / 6) step stepX) {
+                val pL = src.getPixel((x - 1).coerceAtLeast(0), y)
+                val pR = src.getPixel((x + 1).coerceAtMost(w - 1), y)
+                val pU = src.getPixel(x, (y - 1).coerceAtLeast(0))
+                val pD = src.getPixel(x, (y + 1).coerceAtMost(h - 1))
+                val gx = ((pR shr 16) and 0xFF) - ((pL shr 16) and 0xFF)
+                val gy = ((pD shr 16) and 0xFF) - ((pU shr 16) and 0xFF)
+                val mag = kotlin.math.hypot(gx.toDouble(), gy.toDouble())
+                if (mag > 28.0 && kotlin.math.abs(gy) > kotlin.math.abs(gx) * 2.5) {
+                    val ang = kotlin.math.atan2(gx.toDouble(), gy.toDouble())
+                    if (kotlin.math.abs(ang) < Math.toRadians(6.0)) {
+                        sin2 += kotlin.math.sin(2.0 * ang) * mag
+                        cos2 += kotlin.math.cos(2.0 * ang) * mag
+                    }
+                }
+            }
+        }
+        val tiltDeg = if (kotlin.math.hypot(sin2, cos2) > 500.0) {
+            Math.toDegrees(0.5 * kotlin.math.atan2(sin2, cos2)).toFloat().coerceIn(-3.5f, 3.5f)
+        } else 0f
+
+        val rotated = if (kotlin.math.abs(tiltDeg) >= 0.45f) {
+            val m = Matrix().apply { postRotate(-tiltDeg) }
+            Bitmap.createBitmap(src, 0, 0, w, h, m, true)
+        } else src
+
+        val cropScale = if (kotlin.math.abs(tiltDeg) >= 0.45f) 0.90f else 0.94f
+        val cw = (rotated.width * cropScale).toInt().coerceAtLeast(64)
+        val ch = (rotated.height * cropScale).toInt().coerceAtLeast(64)
+        val cx = ((rotated.width - cw) / 2).coerceAtLeast(0)
+        val cy = ((rotated.height - ch) / 2).coerceAtLeast(0)
+        val fixed = Bitmap.createBitmap(rotated, cx, cy, cw, ch)
+        if (rotated !== src) rotated.recycle()
+
+        val outFile = File(sourceFile.parentFile, sourceFile.nameWithoutExtension + "_FIXED.jpg")
+        FileOutputStream(outFile).use { fos ->
+            fixed.compress(Bitmap.CompressFormat.JPEG, 96, fos)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val cv = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, outFile.name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/TerasFrame")
+            }
+            context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)?.let { uri ->
+                context.contentResolver.openOutputStream(uri)?.use { os ->
+                    fixed.compress(Bitmap.CompressFormat.JPEG, 96, os)
+                }
+            }
+        }
+        fixed.recycle()
+        outFile
+    } finally {
+        src.recycle()
+    }
+}.getOrNull()
 
 @Composable
 private fun ReviewPhotoImage(

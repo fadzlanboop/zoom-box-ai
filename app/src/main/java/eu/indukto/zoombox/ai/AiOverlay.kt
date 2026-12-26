@@ -1,5 +1,7 @@
 package eu.indukto.zoombox.ai
 
+import eu.indukto.zoombox.zoom.LensRole
+
 import android.graphics.Bitmap
 
 import androidx.compose.animation.AnimatedVisibility
@@ -125,6 +127,7 @@ import kotlin.math.roundToInt
 
 private val AccentYellow = Color(0xFFFFC83D)
 private val LevelGreen = Color(0xFF4ADE80)
+private val AccentCyan = Color(0xFF38BDF8)
 // iOS-calibrated fluid motion curves (unhurried, weighty Apple Camera feel)
 private val ExpoOutEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 private val SmoothMorphEasing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
@@ -1016,7 +1019,11 @@ fun AiViewfinderOverlay(
     onApplyAiFilter: (String) -> Unit = {},
     onUndoAiFilter: () -> Unit = {},
     onZoomInMore: () -> Unit = {},
-    onYourFrameDrawn: (AiNormalizedBox) -> Unit = {}
+    onYourFrameDrawn: (AiNormalizedBox) -> Unit = {},
+    activeLensRole: LensRole = LensRole.PRIMARY,
+    onSwitchLens: (LensRole) -> Unit = {},
+    onSwitchAlignSubject: (Int) -> Unit = {},
+    onLockSubject: (Int) -> Unit = {}
 ) {
     val animatedRollState = animateFloatAsState(
         targetValue = levelState.rollDegrees,
@@ -1039,6 +1046,11 @@ fun AiViewfinderOverlay(
     var userAlignX = 0f
     var userAlignY = 0f
     var alignDist = 1f
+    var secSubjectIdx = -1
+    var secBoxScreenX = 0.5f
+    var secBoxScreenY = 0.5f
+    var secAlignDist = 1f
+    var hasSecondaryOnScreen = false
     if (aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null) {
         val subBox = result.activeAngle.box
         val desiredX = result.activeAngle.targetX.coerceIn(0.26f, 0.74f)
@@ -1167,6 +1179,45 @@ fun AiViewfinderOverlay(
         boxScreenY = (0.5f + rawBoxDy).coerceIn(0.08f, 0.92f)
         targetScreenX = desiredX
         targetScreenY = desiredY
+
+        // Dual-Target World-Locked Projection (v4.2.1):
+        // Simultaneously project Box #2 (Hidden Gem / Out-of-the-Box alternative) with the exact same
+        // 120Hz pinhole tan() math so users can aim '+' into EITHER Main Hero OR Hidden Gem!
+        if (result.subjects.size > 1) {
+            val activeIdx = result.selectedSubjectIndex.coerceIn(0, result.subjects.lastIndex)
+            val gemCandidateIdx = result.subjects.indices.firstOrNull { it != activeIdx && result.subjects[it].isHiddenGem }
+                ?: result.subjects.indices.firstOrNull { it != activeIdx }
+                ?: -1
+            if (gemCandidateIdx >= 0) {
+                val secSub = result.subjects[gemCandidateIdx]
+                val secAngle = secSub.angles.firstOrNull()
+                val secRawBox = secAngle?.box ?: secSub.box
+                val (secUserX0, secUserY0) = toUserUpright(
+                    secRawBox.centerX.coerceIn(0.08f, 0.92f) - 0.5f,
+                    secRawBox.centerY.coerceIn(0.08f, 0.92f) - 0.5f
+                )
+                val secAngX = kotlin.math.atan(secUserX0.toDouble() * 2.0 * tanHalfH)
+                val secAngY = kotlin.math.atan(-secUserY0.toDouble() * 2.0 * tanHalfV)
+                val secCurX = (secAngX - Math.toRadians(effectiveDyaw.toDouble())).coerceIn(-1.25, 1.25)
+                val secCurY = (secAngY - Math.toRadians(dpitch.toDouble())).coerceIn(-1.25, 1.25)
+                val secUserX = (kotlin.math.tan(secCurX) / (2.0 * tanHalfH)).toFloat().coerceIn(-0.62f, 0.62f)
+                val secUserY = (-kotlin.math.tan(secCurY) / (2.0 * tanHalfV)).toFloat().coerceIn(-0.62f, 0.62f)
+                val (rawSecDx, rawSecDy) = fromUserUpright(secUserX, secUserY)
+                val sx = 0.5f + rawSecDx
+                val sy = 0.5f + rawSecDy
+                val separation = hypot(sx - boxScreenX, sy - boxScreenY)
+                if (separation >= 0.14f && sx in 0.06f..0.94f && sy in 0.08f..0.92f) {
+                    secSubjectIdx = gemCandidateIdx
+                    secBoxScreenX = sx.coerceIn(0.08f, 0.92f)
+                    secBoxScreenY = sy.coerceIn(0.10f, 0.90f)
+                    val secDesX = (secAngle?.targetX ?: 0.50f).coerceIn(0.26f, 0.74f)
+                    val secDesY = (secAngle?.targetY ?: 0.50f).coerceIn(0.28f, 0.70f)
+                    val (secDesUX, secDesUY) = toUserUpright(secDesX - 0.5f, secDesY - 0.5f)
+                    secAlignDist = hypot(secUserX - secDesUX, secUserY - secDesUY)
+                    hasSecondaryOnScreen = true
+                }
+            }
+        }
     }
 
     // Zoom-aware precision lock tolerance in true 1:1 screen coordinates:
@@ -1174,13 +1225,20 @@ fun AiViewfinderOverlay(
     val activeZoomForLock = (result?.suggestedZoom ?: 1.5f).coerceIn(1.15f, 3.2f)
     val lockTolerance = (0.075f / activeZoomForLock).coerceIn(0.036f, 0.062f)
     val isInsideTarget = aiState.stage == AiFlowStage.ALIGN_CAMERA && alignDist <= lockTolerance
+    val isInsideSecondary = aiState.stage == AiFlowStage.ALIGN_CAMERA &&
+        hasSecondaryOnScreen && secSubjectIdx >= 0 &&
+        secAlignDist <= (lockTolerance * 1.12f) && !isInsideTarget
     var hasLockedThisStage by remember(aiState.stage, result) { mutableStateOf(false) }
-    LaunchedEffect(isInsideTarget, hasLockedThisStage, aiState.stage, levelState.hasSensor) {
+    LaunchedEffect(isInsideTarget, isInsideSecondary, secSubjectIdx, hasLockedThisStage, aiState.stage, levelState.hasSensor) {
         if (aiState.stage == AiFlowStage.ALIGN_CAMERA && !hasLockedThisStage) {
             if (isInsideTarget) {
-                delay(420)
+                delay(380)
                 hasLockedThisStage = true
                 onAlignedLock()
+            } else if (isInsideSecondary && secSubjectIdx >= 0) {
+                delay(380)
+                hasLockedThisStage = true
+                onLockSubject(secSubjectIdx)
             } else if (!levelState.hasSensor) {
                 delay(900)
                 hasLockedThisStage = true
@@ -1350,6 +1408,72 @@ fun AiViewfinderOverlay(
         val lockedUiRevealed by remember(aiState.stage, result) {
             derivedStateOf { zoomExpandAnim.value >= 0.65f }
         }
+        // 4b. 1-Tap Multi-Subject Switcher Chips during ALIGN_CAMERA (switch hero instantly before lock)
+        AnimatedVisibility(
+            visible = aiState.stage == AiFlowStage.ALIGN_CAMERA && result != null && result.subjects.size > 1,
+            enter = fadeIn(tween(240)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            result?.let { r ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    r.subjects.forEachIndexed { sIdx, subj ->
+                        val isSel = sIdx == r.selectedSubjectIndex
+                        val isGem = subj.isHiddenGem
+                        val chipBg = when {
+                            isSel && isGem -> AccentCyan
+                            isSel -> Color(0xFFEAB308)
+                            isGem -> Color(0xCC0D2230)
+                            else -> Color(0xCC12141A)
+                        }
+                        val chipBorder = when {
+                            isSel && isGem -> Color(0xFFBAE6FD)
+                            isSel -> Color(0xFFFDE047)
+                            isGem -> AccentCyan.copy(alpha = 0.65f)
+                            else -> Color.White.copy(alpha = 0.24f)
+                        }
+                        val chipText = when {
+                            isSel && isGem -> "✨ ${subj.name}"
+                            isSel -> "● ${subj.name}"
+                            isGem -> "✨ ${subj.name}"
+                            else -> subj.name
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(15.dp))
+                                .background(chipBg)
+                                .border(
+                                    width = 1.dp,
+                                    color = chipBorder,
+                                    shape = RoundedCornerShape(15.dp)
+                                )
+                                .clickable { onSwitchAlignSubject(sIdx) }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = chipText,
+                                color = if (isSel) Color(0xFF0A121A) else if (isGem) Color(0xFFE0F2FE) else Color.White,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (isSel || isGem) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(
             visible = aiState.stage == AiFlowStage.LOCKED && aiState.showBoxOverlay && result != null,
             enter = fadeIn(tween(260, easing = SmoothMorphEasing)),
@@ -1816,6 +1940,16 @@ fun AiViewfinderOverlay(
                 animationSpec = spring(stiffness = 520f, dampingRatio = 0.96f),
                 label = "align_box_y"
             )
+            val animSecXState = animateFloatAsState(
+                targetValue = secBoxScreenX,
+                animationSpec = spring(stiffness = 460f, dampingRatio = 0.95f),
+                label = "align_sec_box_x"
+            )
+            val animSecYState = animateFloatAsState(
+                targetValue = secBoxScreenY,
+                animationSpec = spring(stiffness = 460f, dampingRatio = 0.95f),
+                label = "align_sec_box_y"
+            )
             // Dynamically size the yellow frame to fit the actual detected subject box snugly
             val activeSubBox = result?.activeAngle?.box
             val baseW = activeSubBox?.width ?: 0.24f
@@ -1901,9 +2035,42 @@ fun AiViewfinderOverlay(
                         style = Stroke(width = if (isInsideTarget) 4.4.dp.toPx() else 3.8.dp.toPx())
                     )
 
-                    // Fixed AI target '+' crosshair (yellow while aiming, turns vivid green when subject enters)
+                    // Secondary Dual-Tracking Box #2 (Translucent Cyan Hidden Gem / Out-of-the-Box angle)
+                    if (hasSecondaryOnScreen && secSubjectIdx >= 0) {
+                        val secSub = result?.subjects?.getOrNull(secSubjectIdx)
+                        val secRaw = secSub?.angles?.firstOrNull()?.box ?: secSub?.box
+                        val secWFrac = (secRaw?.width ?: 0.22f).coerceIn(0.12f, 0.30f)
+                        val secHFrac = (secRaw?.height ?: 0.24f).coerceIn(0.13f, 0.32f)
+                        val sW = (size.width * secWFrac).coerceIn(50.dp.toPx(), size.width * 0.31f)
+                        val sH = (size.height * secHFrac).coerceIn(54.dp.toPx(), size.height * 0.33f)
+                        val sCx = (animSecXState.value * size.width).coerceIn(sW * 0.5f + 8.dp.toPx(), size.width - sW * 0.5f - 8.dp.toPx())
+                        val sCy = (animSecYState.value * size.height).coerceIn(sH * 0.5f + 62.dp.toPx(), size.height - sH * 0.5f - 24.dp.toPx())
+                        val secCol = if (isInsideSecondary) LevelGreen else AccentCyan
+                        val secTopLeft = Offset(sCx - sW * 0.5f, sCy - sH * 0.5f)
+                        val secCorner = 12.dp.toPx()
+                        // Subtle translucent cyan halo
+                        drawRoundRect(
+                            color = secCol.copy(alpha = if (isInsideSecondary) 0.26f else 0.14f),
+                            topLeft = secTopLeft,
+                            size = Size(sW, sH),
+                            cornerRadius = CornerRadius(secCorner, secCorner)
+                        )
+                        // Crisp thin dashed cyan (or solid green when '+' enters) border
+                        drawRoundRect(
+                            color = secCol.copy(alpha = if (isInsideSecondary) 0.98f else 0.85f),
+                            topLeft = secTopLeft,
+                            size = Size(sW, sH),
+                            cornerRadius = CornerRadius(secCorner, secCorner),
+                            style = Stroke(
+                                width = if (isInsideSecondary) 3.6.dp.toPx() else 2.2.dp.toPx(),
+                                pathEffect = if (isInsideSecondary) null else PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
+                            )
+                        )
+                    }
+
+                    // Fixed AI target '+' crosshair (yellow while aiming, turns vivid green when either box enters)
                     val crossLen = 11.dp.toPx()
-                    val crossCol = if (isInsideTarget) LevelGreen else AccentYellow
+                    val crossCol = if (isInsideTarget || isInsideSecondary) LevelGreen else AccentYellow
                     drawLine(crossCol, Offset(tx - crossLen, ty), Offset(tx + crossLen, ty), 2.5.dp.toPx(), StrokeCap.Round)
                     drawLine(crossCol, Offset(tx, ty - crossLen), Offset(tx, ty + crossLen), 2.5.dp.toPx(), StrokeCap.Round)
                 }
@@ -1944,6 +2111,48 @@ fun AiViewfinderOverlay(
                                 .background(Color.Black.copy(alpha = 0.58f))
                                 .padding(horizontal = 9.dp, vertical = 3.dp)
                         )
+                    }
+                }
+
+                // Tappable '✨ Hidden Gem' mini pill anchored below Box #2 (1-tap switches active target)
+                if (hasSecondaryOnScreen && secSubjectIdx >= 0) {
+                    val secSub = result?.subjects?.getOrNull(secSubjectIdx)
+                    if (secSub != null) {
+                        val secZoom = secSub.angles.firstOrNull()?.zoom ?: 2.0f
+                        val secMm = (23f * secZoom + 0.5f).toInt().coerceAtLeast(28)
+                        val secHFrac = (secSub.angles.firstOrNull()?.box?.height ?: secSub.box.height).coerceIn(0.13f, 0.32f)
+                        val secCxFrac = animSecXState.value.coerceIn(0.22f, 0.78f)
+                        val secCyFrac = animSecYState.value.coerceIn(secHFrac * 0.5f + 0.14f, 1f - secHFrac * 0.5f - 0.08f)
+                        val secLabelY = (secCyFrac + secHFrac * 0.5f + 0.02f).coerceAtMost(0.88f)
+                        val secTitle = if (secSub.isHiddenGem) {
+                            "✨ ${secSub.hiddenGemHook.ifBlank { secSub.name }} • ${secMm}mm"
+                        } else {
+                            "${secSub.name} • ${secMm}mm"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .offset(
+                                    x = containerW * (secCxFrac - 0.22f),
+                                    y = containerH * secLabelY
+                                )
+                                .width(containerW * 0.44f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = secTitle,
+                                color = if (isInsideSecondary) LevelGreen else Color(0xFFBAE6FD),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xC80B1926))
+                                    .border(1.dp, (if (isInsideSecondary) LevelGreen else AccentCyan).copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                                    .clickable { onSwitchAlignSubject(secSubjectIdx) }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -2025,6 +2234,43 @@ fun AiViewfinderOverlay(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     horizontalAlignment = Alignment.Start
                 ) {
+                    // Row 0: 1-Tap Multi-Subject Switcher Chips when AI detects 2+ distinct subjects
+                    if (result.subjects.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            result.subjects.forEachIndexed { sIdx, subj ->
+                                val isSel = sIdx == result.selectedSubjectIndex
+                                Box(
+                                    modifier = Modifier
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .background(if (isSel) Color(0xFFEAB308) else Color(0xCC12141A))
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isSel) Color(0xFFFDE047) else Color.White.copy(alpha = 0.24f),
+                                            shape = RoundedCornerShape(15.dp)
+                                        )
+                                        .clickable { onSelectSubject(sIdx) }
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isSel) "● ${subj.name}" else subj.name,
+                                        color = if (isSel) Color(0xFF141106) else Color.White,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Row 1 (aligned with AI Siap): Angle chips (scrollable)
                     Row(
                         modifier = Modifier
@@ -2086,6 +2332,31 @@ fun AiViewfinderOverlay(
                                 tint = Color.White,
                                 modifier = Modifier.size(15.dp)
                             )
+                        }
+
+                        // 1-Tap AI Lens Suggestion Pill (0.5x Ultrawide or Optical Tele — only when real lens exists)
+                        val sugLens = result.suggestedLensRole
+                        if (sugLens != null && sugLens != activeLensRole) {
+                            Box(
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xD90E2A1F))
+                                    .border(1.dp, Color(0xCC34D399), RoundedCornerShape(16.dp))
+                                    .clickable { onSwitchLens(sugLens) }
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = result.lensReason.ifBlank {
+                                        if (sugLens == LensRole.ULTRA_WIDE) "0.5× Ultrawide" else "Tele Optik"
+                                    },
+                                    color = Color(0xFF6EE7B7),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
                         }
 
                         // Reference-video "Zoom In More" pill

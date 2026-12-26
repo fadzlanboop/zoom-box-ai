@@ -63,9 +63,14 @@ object AiLearningMemory {
             .filter { it.key.startsWith(PREFIX_RULE) && it.value is Int }
             .maxByOrNull { it.value as Int }
             ?.key?.removePrefix(PREFIX_RULE)
+        val topLook = all.entries
+            .filter { it.key.startsWith(PREFIX_LOOK) && it.value is Int }
+            .maxByOrNull { it.value as Int }
+            ?.key?.removePrefix(PREFIX_LOOK)
         val parts = buildList {
             if (!topMm.isNullOrBlank()) add("favors $topMm")
             if (!topRule.isNullOrBlank()) add("likes $topRule")
+            if (!topLook.isNullOrBlank() && topLook != "normal") add("prefers $topLook tone")
         }
         if (parts.isEmpty()) "" else "User learned taste ($total shots): ${parts.joinToString(", ")}."
     }.getOrDefault("")
@@ -100,6 +105,36 @@ object AiLearningMemory {
             "$total shots${if (fav.isNotBlank()) " • Fav $fav" else ""}"
         }
     }.getOrDefault("")
+
+    fun recordFavoritePhoto(
+        context: Context,
+        focalMm: Int,
+        lookId: String? = null
+    ) {
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val total = prefs.getInt(KEY_TOTAL_SHOTS, 0) + 1
+            val bucket = focalBucket(focalMm.coerceIn(14, 150))
+            val mmKey = "$PREFIX_MM$bucket"
+            val ed = prefs.edit()
+                .putInt(KEY_TOTAL_SHOTS, total)
+                .putInt(mmKey, prefs.getInt(mmKey, 0) + 2)
+            if (!lookId.isNullOrBlank()) {
+                val lookKey = "$PREFIX_LOOK$lookId"
+                ed.putInt(lookKey, prefs.getInt(lookKey, 0) + 2)
+            }
+            ed.apply()
+        }
+    }
+
+    fun getPreferredLookId(context: Context): String? = runCatching {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getInt(KEY_TOTAL_SHOTS, 0) < 3) return@runCatching null
+        prefs.all.entries
+            .filter { it.key.startsWith(PREFIX_LOOK) && it.value is Int && (it.value as Int) >= 3 }
+            .maxByOrNull { it.value as Int }
+            ?.key?.removePrefix(PREFIX_LOOK)
+    }.getOrNull()
 
     fun reset(context: Context) {
         runCatching {

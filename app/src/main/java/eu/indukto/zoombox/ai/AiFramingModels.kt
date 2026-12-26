@@ -3,6 +3,7 @@ package eu.indukto.zoombox.ai
 import android.graphics.Bitmap
 import java.io.File
 import androidx.compose.ui.geometry.Offset
+import eu.indukto.zoombox.zoom.LensRole
 
 /**
  * Interactive 4-stage Kapi/GudoCam/Framed-inspired AI camera flow.
@@ -25,6 +26,65 @@ enum class AiCompositionIntent(val labelId: String, val labelEn: String) {
     AUTO("AUTO", "AUTO"),
     BACKGROUND("Latar", "Background")
 }
+
+/**
+ * Controls when Smart Auto-Filter adapts film LUTs automatically:
+ * - [AI_ONLY]: Active only when AI Framing/Director is triggered (keeps normal camera neutral/manual).
+ * - [ALWAYS_ON]: Continuously adapts film LUT to live lighting even in normal camera mode.
+ * - [OFF]: Strictly manual filter selection everywhere.
+ */
+enum class AutoFilterMode(val labelId: String, val labelEn: String) {
+    AI_ONLY("Khusus AI", "AI Only"),
+    ALWAYS_ON("Selalu Aktif", "Always On"),
+    OFF("Mati", "Off");
+
+    fun next(): AutoFilterMode = when (this) {
+        AI_ONLY -> ALWAYS_ON
+        ALWAYS_ON -> OFF
+        OFF -> AI_ONLY
+    }
+
+    companion object {
+        fun fromKey(key: String?): AutoFilterMode =
+            key?.let { name -> runCatching { valueOf(name) }.getOrNull() } ?: AI_ONLY
+    }
+}
+
+/**
+ * Scene-specialized AI Director brains (v4.2.0).
+ */
+enum class AiDirectorPreset(val labelId: String, val labelEn: String) {
+    AUTO("Auto", "Auto"),
+    PORTRAIT("Potret", "Portrait"),
+    CAFE_FOOD("Kafe & Makanan", "Cafe & Food"),
+    ARCHITECTURE("Arsitektur", "Architecture"),
+    STREET("Street", "Street")
+}
+
+/**
+ * Candidate angle continuously discovered offline by Hybrid YOLO11n + 22-Pocket Live Scout.
+ * Fed directly into Online Vision AI when the user taps the Scout pill or AI trigger.
+ */
+data class AiLiveScoutCandidate(
+    val subjectName: String,
+    val box: AiNormalizedBox,
+    val sceneCategory: SceneCategory,
+    val score: Int,
+    val suggestedZoom: Float,
+    val recommendedLookId: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Rolling 1.5-second gyroscope motion-vector intent captured just before AI triggers (v4.2.1).
+ * Helps Vision AI predict whether the photographer is panning toward a new subject or holding steady.
+ */
+data class AiMotionIntent(
+    val summaryPrompt: String,
+    val yawDeltaDeg: Float = 0f,
+    val pitchDeltaDeg: Float = 0f,
+    val isSteady: Boolean = true
+)
 
 /**
  * Real-world scene categories for automatic photographer composition adaptation.
@@ -105,7 +165,9 @@ data class AiDetectedSubject(
     val angles: List<AiAngleOption>,
     val angleTip: String,
     val zoomReason: String,
-    val sceneCategory: SceneCategory = SceneCategory.OBJECT
+    val sceneCategory: SceneCategory = SceneCategory.OBJECT,
+    val isHiddenGem: Boolean = false,
+    val hiddenGemHook: String = ""
 )
 
 /**
@@ -124,7 +186,9 @@ data class AiFramingResult(
     val recommendedLookId: String = "normal",
     val recommendedLookName: String = "Standard",
     val compositionScore: Int = 88,
-    val orientationSnapDeg: Int = 0
+    val orientationSnapDeg: Int = 0,
+    val suggestedLensRole: LensRole? = null,
+    val lensReason: String = ""
 ) {
     val activeSubject: AiDetectedSubject
         get() = subjects.getOrElse(selectedSubjectIndex) { subjects.first() }
@@ -154,7 +218,7 @@ data class AiFramingUiState(
     val showInfoDialog: Boolean = false,
     val showBoxOverlay: Boolean = true,
     val autoZoomEnabled: Boolean = true,
-    val autoFilterEnabled: Boolean = true,
+    val autoFilterMode: AutoFilterMode = AutoFilterMode.AI_ONLY,
     val soundFxEnabled: Boolean = true,
     val successToast: String? = null,
     val intent: AiCompositionIntent = AiCompositionIntent.AUTO,
@@ -170,8 +234,12 @@ data class AiFramingUiState(
     val autoShutterProgress: Float = 0f,
     val activePoseIndex: Int = -1,
     val showPoseStrip: Boolean = false,
-    val autoEvApplied: Float? = null
+    val autoEvApplied: Float? = null,
+    val directorPreset: AiDirectorPreset = AiDirectorPreset.AUTO,
+    val liveScoutEnabled: Boolean = true,
+    val scoutCandidate: AiLiveScoutCandidate? = null
 ) {
+    val autoFilterEnabled: Boolean get() = autoFilterMode != AutoFilterMode.OFF
     val isLoading: Boolean get() = stage == AiFlowStage.SCANNING
 }
 

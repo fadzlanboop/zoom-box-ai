@@ -29,6 +29,8 @@ import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import eu.indukto.zoombox.ai.AiLearningMemory
+import eu.indukto.zoombox.ai.AutoFilterMode
 import eu.indukto.zoombox.color.CubeLut
 import eu.indukto.zoombox.color.CubeLutParser
 import eu.indukto.zoombox.color.CameraProfileRegistry
@@ -389,6 +391,18 @@ class CameraViewModel @JvmOverloads constructor(
     private val _showGalleryFrame = MutableStateFlow(true)
     val showGalleryFrame: StateFlow<Boolean> = _showGalleryFrame.asStateFlow()
 
+    private val _polaroidFrameStyle = MutableStateFlow(PolaroidFrameStyle.CLASSIC_CREAM)
+    val polaroidFrameStyle: StateFlow<PolaroidFrameStyle> = _polaroidFrameStyle.asStateFlow()
+
+    private val _autoFilterMode = MutableStateFlow(AutoFilterMode.AI_ONLY)
+    val autoFilterMode: StateFlow<AutoFilterMode> = _autoFilterMode.asStateFlow()
+
+    private val _autoSwitchTelephoto = MutableStateFlow(true)
+    val autoSwitchTelephoto: StateFlow<Boolean> = _autoSwitchTelephoto.asStateFlow()
+
+    private val _aiBestShotEnabled = MutableStateFlow(true)
+    val aiBestShotEnabled: StateFlow<Boolean> = _aiBestShotEnabled.asStateFlow()
+
     // Chrome style for the camera controls (glass blur + rim vs flat tonal
     // Material 3 surfaces). Defaults to the shipped glass; the Settings page
     // switches it and the change applies on the next recomposition.
@@ -505,6 +519,10 @@ class CameraViewModel @JvmOverloads constructor(
                     _showGridLines.value = saved.showGridLines
                     _shutterSoundEnabled.value = saved.shutterSoundEnabled
                     _showGalleryFrame.value = saved.showGalleryFrame
+                    _polaroidFrameStyle.value = saved.polaroidFrameStyle
+                    _autoFilterMode.value = saved.autoFilterMode
+                    _autoSwitchTelephoto.value = saved.autoSwitchTelephoto
+                    _aiBestShotEnabled.value = saved.aiBestShotEnabled
                     _uiStyle.value = saved.uiStyle
                     _selfTimerMode.value = saved.selfTimerMode
                     _doubleExposureActive.value = saved.doubleExposureActive
@@ -1288,6 +1306,32 @@ class CameraViewModel @JvmOverloads constructor(
         viewModelScope.launch { prefsRepo.saveGalleryFrame(_showGalleryFrame.value) }
     }
 
+    fun setPolaroidFrameStyle(style: PolaroidFrameStyle) {
+        _polaroidFrameStyle.value = style
+        viewModelScope.launch { prefsRepo.savePolaroidFrameStyle(style) }
+    }
+
+    fun setAutoFilterMode(mode: AutoFilterMode) {
+        _autoFilterMode.value = mode
+        viewModelScope.launch { prefsRepo.saveAutoFilterMode(mode) }
+    }
+
+    fun cycleAutoFilterMode(): AutoFilterMode {
+        val next = _autoFilterMode.value.next()
+        setAutoFilterMode(next)
+        return next
+    }
+
+    fun toggleAutoSwitchTelephoto() {
+        _autoSwitchTelephoto.value = !_autoSwitchTelephoto.value
+        viewModelScope.launch { prefsRepo.saveAutoSwitchTelephoto(_autoSwitchTelephoto.value) }
+    }
+
+    fun toggleAiBestShot() {
+        _aiBestShotEnabled.value = !_aiBestShotEnabled.value
+        viewModelScope.launch { prefsRepo.saveAiBestShotEnabled(_aiBestShotEnabled.value) }
+    }
+
     fun setUiStyle(style: UiStyle) {
         _uiStyle.value = style
         viewModelScope.launch { prefsRepo.saveUiStyle(style) }
@@ -1418,6 +1462,10 @@ class CameraViewModel @JvmOverloads constructor(
         _selfTimerMode.value = 0
         _flashMode.value = 2
         _showGalleryFrame.value = true
+        _polaroidFrameStyle.value = PolaroidFrameStyle.CLASSIC_CREAM
+        _autoFilterMode.value = AutoFilterMode.AI_ONLY
+        _autoSwitchTelephoto.value = true
+        _aiBestShotEnabled.value = true
         _uiStyle.value = UiStyle.GLASS
         _activeExtension.value = CaptureExtension.NONE
         setDoubleExposureEnabled(false)
@@ -1435,6 +1483,10 @@ class CameraViewModel @JvmOverloads constructor(
             prefsRepo.saveSelfTimerMode(0)
             prefsRepo.saveFlashMode(2)
             prefsRepo.saveGalleryFrame(true)
+            prefsRepo.savePolaroidFrameStyle(PolaroidFrameStyle.CLASSIC_CREAM)
+            prefsRepo.saveAutoFilterMode(AutoFilterMode.AI_ONLY)
+            prefsRepo.saveAutoSwitchTelephoto(true)
+            prefsRepo.saveAiBestShotEnabled(true)
             prefsRepo.saveAiHdrEnabled(true)
             prefsRepo.saveMirrorFrontCamera(true)
             prefsRepo.savePreview60FpsEnabled(false)
@@ -1469,10 +1521,20 @@ class CameraViewModel @JvmOverloads constructor(
 
     fun toggleFavorite(file: File?) {
         if (file == null) return
-        _favoritePhotos.value = if (file.name in _favoritePhotos.value) {
-            _favoritePhotos.value - file.name
-        } else {
+        val adding = file.name !in _favoritePhotos.value
+        _favoritePhotos.value = if (adding) {
             _favoritePhotos.value + file.name
+        } else {
+            _favoritePhotos.value - file.name
+        }
+        if (adding) {
+            val focalFromName = Regex("(\\d{2,3})mm").find(file.name)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: _effectiveFocalLength.value
+            AiLearningMemory.recordFavoritePhoto(
+                context = getApplication(),
+                focalMm = focalFromName,
+                lookId = _activeLookId.value
+            )
         }
         viewModelScope.launch { prefsRepo.saveFavoritePhotoNames(_favoritePhotos.value) }
     }
@@ -2192,7 +2254,8 @@ class CameraViewModel @JvmOverloads constructor(
                 photo = finalBitmap,
                 focalLength = captureFocalLength,
                 exposureTime = originalExposureTime,
-                iso = originalIso
+                iso = originalIso,
+                style = _polaroidFrameStyle.value
             )
         } else {
             finalBitmap

@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import eu.indukto.zoombox.ai.AutoFilterMode
 import eu.indukto.zoombox.color.profileId
 import eu.indukto.zoombox.ui.theme.UiStyle
 import eu.indukto.zoombox.zoom.AspectRatio
@@ -133,6 +134,10 @@ class UserPreferencesRepository(
         private val MIRROR_FRONT_CAMERA = booleanPreferencesKey("mirror_front_camera")
         private val PREVIEW_60FPS_ENABLED = booleanPreferencesKey("preview_60fps_enabled")
         private val HARDWARE_HQ_ISP_ENABLED = booleanPreferencesKey("hardware_hq_isp_enabled")
+        private val POLAROID_FRAME_STYLE = stringPreferencesKey("polaroid_frame_style")
+        private val AUTO_FILTER_MODE = stringPreferencesKey("auto_filter_mode")
+        private val AUTO_SWITCH_TELEPHOTO = booleanPreferencesKey("auto_switch_telephoto")
+        private val AI_BEST_SHOT_ENABLED = booleanPreferencesKey("ai_best_shot_enabled")
     }
 
     data class Settings(
@@ -158,7 +163,11 @@ class UserPreferencesRepository(
         val filmStyleScrollOffset: Int = 0,
         val outputResolution: OutputResolution = OutputResolution.FULL,
         val uiStyle: UiStyle = UiStyle.GLASS,
-        val favoritePhotoNames: Set<String> = emptySet()
+        val favoritePhotoNames: Set<String> = emptySet(),
+        val polaroidFrameStyle: PolaroidFrameStyle = PolaroidFrameStyle.CLASSIC_CREAM,
+        val autoFilterMode: AutoFilterMode = AutoFilterMode.AI_ONLY,
+        val autoSwitchTelephoto: Boolean = true,
+        val aiBestShotEnabled: Boolean = true
     )
 
     val settingsFlow: Flow<Settings> = dataStore.data.map { prefs ->
@@ -195,7 +204,11 @@ class UserPreferencesRepository(
             filmStyleScrollOffset = prefs[FILM_STYLE_SCROLL_OFFSET] ?: 0,
             outputResolution = OutputResolution.fromKey(prefs[OUTPUT_RESOLUTION]),
             uiStyle = UiStyle.fromKey(prefs[UI_STYLE]),
-            favoritePhotoNames = prefs[FAVORITE_PHOTOS] ?: emptySet()
+            favoritePhotoNames = prefs[FAVORITE_PHOTOS] ?: emptySet(),
+            polaroidFrameStyle = PolaroidFrameStyle.fromKey(prefs[POLAROID_FRAME_STYLE]),
+            autoFilterMode = AutoFilterMode.fromKey(prefs[AUTO_FILTER_MODE]),
+            autoSwitchTelephoto = prefs[AUTO_SWITCH_TELEPHOTO] ?: true,
+            aiBestShotEnabled = prefs[AI_BEST_SHOT_ENABLED] ?: true
         )
     }
 
@@ -312,6 +325,22 @@ class UserPreferencesRepository(
 
     suspend fun saveFavoritePhotoNames(names: Set<String>) {
         dataStore.edit { it[FAVORITE_PHOTOS] = names }
+    }
+
+    suspend fun savePolaroidFrameStyle(style: PolaroidFrameStyle) {
+        dataStore.edit { it[POLAROID_FRAME_STYLE] = style.name }
+    }
+
+    suspend fun saveAutoFilterMode(mode: AutoFilterMode) {
+        dataStore.edit { it[AUTO_FILTER_MODE] = mode.name }
+    }
+
+    suspend fun saveAutoSwitchTelephoto(enabled: Boolean) {
+        dataStore.edit { it[AUTO_SWITCH_TELEPHOTO] = enabled }
+    }
+
+    suspend fun saveAiBestShotEnabled(enabled: Boolean) {
+        dataStore.edit { it[AI_BEST_SHOT_ENABLED] = enabled }
     }
 }
 

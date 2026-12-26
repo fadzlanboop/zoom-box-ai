@@ -17,6 +17,17 @@ data class AiPhotoReference(
 )
 
 /**
+ * Extracted composition & color DNA from any gallery/Pinterest reference photo (v4.2.0).
+ */
+data class AiReferenceCloneStyle(
+    val targetX: Float,
+    val targetY: Float,
+    val inferredRule: CompositionRule,
+    val recommendedLookId: String,
+    val summaryLabel: String
+)
+
+/**
  * Live Internet Photography Reference & Composition Inspiration Engine.
  * Fetches real curated photography examples (Rule of Thirds, Golden Hour, Leading Lines,
  * Natural Framing, Portrait, Street, etc.) via apiii-xrina.my.id/search/pinterest
@@ -137,5 +148,79 @@ object AiReferenceClient {
         } finally {
             conn.disconnect()
         }
+    }
+
+    fun extractReferenceStyle(bitmap: Bitmap, isIndonesian: Boolean): AiReferenceCloneStyle {
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val stepX = (w / 24).coerceAtLeast(1)
+        val stepY = (h / 24).coerceAtLeast(1)
+        var sumR = 0.0; var sumG = 0.0; var sumB = 0.0
+        var sumLuma = 0.0; var sumSat = 0.0
+        var topLuma = 0.0; var botLuma = 0.0
+        var topCnt = 0; var botCnt = 0; var cnt = 0
+        var wX = 0.0; var wY = 0.0; var wSum = 0.0
+
+        for (y in stepY until h - stepY step stepY) {
+            for (x in stepX until w - stepX step stepX) {
+                val px = bitmap.getPixel(x, y)
+                val r = ((px shr 16) and 0xFF) / 255.0
+                val g = ((px shr 8) and 0xFF) / 255.0
+                val b = (px and 0xFF) / 255.0
+                val luma = 0.299 * r + 0.587 * g + 0.114 * b
+                val mx = maxOf(r, maxOf(g, b))
+                val mn = minOf(r, minOf(g, b))
+                val sat = if (mx > 0.01) (mx - mn) / mx else 0.0
+                sumR += r; sumG += g; sumB += b
+                sumLuma += luma; sumSat += sat; cnt++
+                if (y < h / 3) { topLuma += luma; topCnt++ }
+                if (y > (h * 2) / 3) { botLuma += luma; botCnt++ }
+
+                val pxR = bitmap.getPixel((x + stepX).coerceAtMost(w - 1), y)
+                val lR = (0.299 * ((pxR shr 16) and 0xFF) + 0.587 * ((pxR shr 8) and 0xFF) + 0.114 * (pxR and 0xFF)) / 255.0
+                val edge = kotlin.math.abs(luma - lR)
+                val sal = edge * 2.2 + sat * 0.45
+                wX += (x.toDouble() / w) * sal
+                wY += (y.toDouble() / h) * sal
+                wSum += sal
+            }
+        }
+        val c = cnt.coerceAtLeast(1)
+        val avgR = sumR / c; val avgG = sumG / c; val avgB = sumB / c
+        val avgLuma = sumLuma / c; val avgSat = sumSat / c
+        val warmth = avgR - avgB
+        val tLuma = topLuma / topCnt.coerceAtLeast(1)
+        val bLuma = botLuma / botCnt.coerceAtLeast(1)
+
+        val targetX = if (wSum > 0.01) (wX / wSum).toFloat().coerceIn(0.30f, 0.70f) else 0.50f
+        val targetY = if (wSum > 0.01) (wY / wSum).toFloat().coerceIn(0.32f, 0.68f) else 0.50f
+
+        val rule = when {
+            tLuma - bLuma > 0.22 -> CompositionRule.HORIZON_LOW_SKY
+            bLuma - tLuma > 0.22 -> CompositionRule.HORIZON_HIGH_LAND
+            kotlin.math.abs(targetX - 0.5f) < 0.07f && kotlin.math.abs(targetY - 0.5f) < 0.07f -> CompositionRule.CENTER_DOMINANT
+            else -> CompositionRule.RULE_OF_THIRDS
+        }
+        val lookId = when {
+            avgSat < 0.09 -> "street_mono_400"
+            avgLuma < 0.34 -> "moody"
+            warmth > 0.12 && avgLuma > 0.52 -> "golden_200"
+            warmth > 0.07 -> "warm_portrait"
+            avgG > avgR && avgG > avgB -> "muted_meadow"
+            warmth < -0.06 -> "vivid_cool_400"
+            else -> "sunlit_spill"
+        }
+        val label = if (isIndonesian) {
+            "Klon Referensi • ${rule.labelId}"
+        } else {
+            "Reference Clone • ${rule.labelEn}"
+        }
+        return AiReferenceCloneStyle(
+            targetX = targetX,
+            targetY = targetY,
+            inferredRule = rule,
+            recommendedLookId = lookId,
+            summaryLabel = label
+        )
     }
 }

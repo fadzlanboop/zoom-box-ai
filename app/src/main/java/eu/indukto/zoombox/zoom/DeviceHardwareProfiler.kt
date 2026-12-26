@@ -30,6 +30,19 @@ enum class HardwareTier {
     ENTRY
 }
 
+/**
+ * Ecosystem calibration mode:
+ * - [SAMSUNG_PRIORITY]: First-class tuned parameters for Samsung Indonesia lineup
+ *   (A04-A08, A14-A18, M05-M18, A24-A28, A34-A38, A53-A58, M34-M57, S21-S26 FE/Ultra/Edge, Z Fold/Flip 4-8).
+ * - [GLOBAL_UNIVERSAL]: Safe capability-probed global defaults for all other Android devices
+ *   (Xiaomi/Redmi/POCO, OPPO, Vivo, Realme, Pixel, Motorola, Nothing, Asus, etc.).
+ */
+@Stable
+enum class DeviceEcosystemMode {
+    SAMSUNG_PRIORITY,
+    GLOBAL_UNIVERSAL
+}
+
 private enum class SocTier {
     FLAGSHIP,
     UPPER_MID,
@@ -125,15 +138,26 @@ data class DeviceHardwareProfile(
     val preferLogicalMultiCamOpticalZoom: Boolean,
     val totalRamGb: Int,
     val maxOptimalCapturePixels: Long,
-    val hdrProfile: AdaptiveHdrProfile
+    val hdrProfile: AdaptiveHdrProfile,
+    val ecosystemMode: DeviceEcosystemMode = DeviceEcosystemMode.GLOBAL_UNIVERSAL,
+    val hasUltrawide: Boolean = false,
+    val aiUploadMaxEdge: Int = 512,
+    val aiUploadJpegQuality: Int = 70,
+    val lowLightSteadyThreshold: Float = 0.42f,
+    val evSliderRangeLimit: Float = 2.2f,
+    val supportsHardwareAeLock: Boolean = true
 ) {
+    val isSamsungPriority: Boolean get() = ecosystemMode == DeviceEcosystemMode.SAMSUNG_PRIORITY
+
     fun summaryLabel(isIndonesian: Boolean): String {
+        val ecoBadge = if (isSamsungPriority) "Samsung Priority" else "Global"
         val tierLabel = when (tier) {
             HardwareTier.FLAGSHIP -> "Flagship"
             HardwareTier.MIDRANGE -> if (isIndonesian) "Menengah" else "Mid-Range"
             HardwareTier.ENTRY -> "Entry"
         }
         val parts = mutableListOf<String>()
+        parts.add(ecoBadge)
         parts.add(tierLabel)
         if (primaryMegapixels > 0) parts.add("${primaryMegapixels}MP")
         if (hasOpticalTelephoto && opticalTeleZoomRatio != null) {
@@ -439,6 +463,34 @@ object DeviceHardwareProfiler {
                 HardwareTier.ENTRY -> AdaptiveHdrProfile.ENTRY
             }
 
+            val isSamsungDevice = Build.MANUFACTURER.orEmpty().uppercase(Locale.US).contains("SAMSUNG") ||
+                Build.MODEL.orEmpty().uppercase(Locale.US).startsWith("SM-")
+            val ecosystemMode = if (isSamsungDevice) {
+                DeviceEcosystemMode.SAMSUNG_PRIORITY
+            } else {
+                DeviceEcosystemMode.GLOBAL_UNIVERSAL
+            }
+            val hasUltrawide = catalog?.ultraWide != null
+            val aiMaxEdge = when {
+                tier == HardwareTier.ENTRY || totalRamGb <= 4 -> 448
+                isSamsungDevice && tier == HardwareTier.FLAGSHIP -> 512
+                else -> 480
+            }
+            val aiJpegQual = when {
+                tier == HardwareTier.ENTRY || totalRamGb <= 4 -> 66
+                isSamsungDevice -> 72
+                else -> 68
+            }
+            val lowLightSteadyThresh = when {
+                isSamsungDevice && hasOis -> 0.54f
+                hasOis -> 0.48f
+                else -> 0.38f
+            }
+            val evRangeLimit = if (isSamsungDevice) 2.5f else 2.0f
+            val supportsAeLock = isSamsungDevice ||
+                hwLevel == CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_3 ||
+                hwLevel == CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_FULL
+
             val profile = DeviceHardwareProfile(
                 tier = tier,
                 primaryMegapixels = primaryMp,
@@ -454,7 +506,14 @@ object DeviceHardwareProfiler {
                 preferLogicalMultiCamOpticalZoom = preferLogicalOptical,
                 totalRamGb = totalRamGb,
                 maxOptimalCapturePixels = if (totalRamGb <= 4) 13_500_000L else 16_500_000L,
-                hdrProfile = hdrProfile
+                hdrProfile = hdrProfile,
+                ecosystemMode = ecosystemMode,
+                hasUltrawide = hasUltrawide,
+                aiUploadMaxEdge = aiMaxEdge,
+                aiUploadJpegQuality = aiJpegQual,
+                lowLightSteadyThreshold = lowLightSteadyThresh,
+                evSliderRangeLimit = evRangeLimit,
+                supportsHardwareAeLock = supportsAeLock
             )
             Log.i(
                 TAG,

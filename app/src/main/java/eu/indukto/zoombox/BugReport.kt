@@ -6,16 +6,10 @@ import android.content.Context
 import android.os.Build
 
 /**
- * GitHub issue tracker. Pasted at the foot of every copied report so a report
- * forwarded through any channel still points back at the right place.
+ * GitHub issue tracker for TerasFrame (Samsung Priority + Global Universal).
  */
-const val ISSUE_TRACKER_URL = "https://github.com/Indukto/zoom-box/issues"
+const val ISSUE_TRACKER_URL = "https://github.com/fadzlanboop/zoom-box-ai/issues"
 
-/**
- * Everything [formatBugReport] renders. Plain data (no Context, no Build) so
- * the formatting is pinnable by JVM unit tests; [collectBugReportSnapshot]
- * is the only impure step that reads the device and ViewModel.
- */
 data class BugReportSnapshot(
     val appVersion: String,
     val packageName: String,
@@ -24,17 +18,20 @@ data class BugReportSnapshot(
     val manufacturer: String,
     val model: String,
     val device: String,
+    val hardwareSummary: String,
     val lensLines: List<String>,
     val settingLines: List<String>
 )
 
-/**
- * Reads the device and the ViewModel's current state into a snapshot.
- * Best-effort throughout: a report must still copy on a device whose camera
- * enumeration failed, so every nullable source degrades to "unknown".
- */
 fun collectBugReportSnapshot(context: Context, viewModel: CameraViewModel): BugReportSnapshot {
     val catalog = runCatching { viewModel.lensCatalogResult }.getOrNull()
+    val hw = runCatching { viewModel.hardwareProfile.value }.getOrNull()
+    val hwSummary = if (hw != null) {
+        val eco = if (hw.isSamsungPriority) "Samsung Priority" else "Global Universal"
+        "$eco | Tier=${hw.tier} | RAM=${hw.totalRamGb}GB | Camera2=${hw.hardwareLevelName} | " +
+            "OIS=${hw.hasOis} | Gyro=${hw.hasGyroscope} | Tele=${hw.hasOpticalTelephoto} | UW=${hw.hasUltrawide}"
+    } else "unknown"
+
     val lensLines = catalog?.allLenses?.map { profile ->
         buildString {
             append(profile.role)
@@ -47,7 +44,7 @@ fun collectBugReportSnapshot(context: Context, viewModel: CameraViewModel): BugR
         }
     } ?: listOf("lens catalog unavailable")
     val settings = listOf(
-        "look=${viewModel.activeLookId.value}",
+        "look=${viewModel.activeLookId.value}, autoFilter=${viewModel.autoFilterMode.value}, autoTele=${viewModel.autoSwitchTelephoto.value}",
         "lens=${viewModel.selectedLensRole.value}" +
             (if (viewModel.isFrontCamera.value) " (front)" else " (rear)") +
             ", zoom=${viewModel.digitalZoomRatio.value}x" +
@@ -57,7 +54,7 @@ fun collectBugReportSnapshot(context: Context, viewModel: CameraViewModel): BugR
         "raw=${viewModel.rawModeEnabled.value} " +
             "(supported on this lens: ${viewModel.rawAvailableForCurrentLens.value})",
         "flash=${viewModel.flashMode.value}, timer=${viewModel.selfTimerMode.value}s",
-        "grid=${viewModel.showGridLines.value}, frame=${viewModel.showGalleryFrame.value}, " +
+        "grid=${viewModel.showGridLines.value}, frame=${viewModel.showGalleryFrame.value} (${viewModel.polaroidFrameStyle.value}), " +
             "doubleExposure=${viewModel.doubleExposureActive.value}",
         "extension=${viewModel.activeExtension.value} " +
             "(available: ${viewModel.availableExtensions.value}, probed: ${viewModel.extensionsProbeDone.value})"
@@ -70,22 +67,19 @@ fun collectBugReportSnapshot(context: Context, viewModel: CameraViewModel): BugR
         manufacturer = Build.MANUFACTURER ?: "unknown",
         model = Build.MODEL ?: "unknown",
         device = Build.DEVICE ?: "unknown",
+        hardwareSummary = hwSummary,
         lensLines = lensLines,
         settingLines = settings
     )
 }
 
-/**
- * Renders the snapshot as Markdown for a GitHub issue body. Deliberately
- * device + settings only: no identifiers, no location, no photo content, so
- * pasting it into a public issue leaks nothing sensitive.
- */
 fun formatBugReport(snapshot: BugReportSnapshot): String = buildString {
-    appendLine("## Bug report (ZoomBox Camera ${snapshot.appVersion})")
+    appendLine("## Bug report (TerasFrame ${snapshot.appVersion})")
     appendLine()
     appendLine("- App: ${snapshot.appVersion} (${snapshot.packageName})")
     appendLine("- Android: ${snapshot.androidRelease} (SDK ${snapshot.sdkInt})")
     appendLine("- Device: ${snapshot.manufacturer} ${snapshot.model} (${snapshot.device})")
+    appendLine("- Profile: ${snapshot.hardwareSummary}")
     appendLine("- Lenses:")
     snapshot.lensLines.forEach { appendLine("  - $it") }
     appendLine("- Settings:")
@@ -96,9 +90,8 @@ fun formatBugReport(snapshot: BugReportSnapshot): String = buildString {
     appendLine("and describe what you expected vs. what happened.")
 }
 
-/** Copies [text] to the clipboard; false when the service is unavailable. */
 fun copyBugReportToClipboard(context: Context, text: String): Boolean = runCatching {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText("zoombox-bug-report", text))
+    clipboard.setPrimaryClip(ClipData.newPlainText("terasframe-bug-report", text))
     true
 }.getOrDefault(false)

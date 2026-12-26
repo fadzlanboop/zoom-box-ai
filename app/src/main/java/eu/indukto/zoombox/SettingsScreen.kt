@@ -2,6 +2,8 @@
 
 import androidx.activity.compose.BackHandler
 import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import eu.indukto.zoombox.ui.theme.FilmDarkColorScheme
+import eu.indukto.zoombox.ai.AutoFilterMode
 import eu.indukto.zoombox.ui.theme.UiStyle
 import eu.indukto.zoombox.zoom.AspectRatio
 import eu.indukto.zoombox.zoom.CaptureExtension
@@ -131,6 +135,10 @@ private fun SettingsContent(
     val aspectRatio by viewModel.aspectRatio.collectAsState()
     val outputResolution by viewModel.outputResolution.collectAsState()
     val showGalleryFrame by viewModel.showGalleryFrame.collectAsState()
+    val polaroidFrameStyle by viewModel.polaroidFrameStyle.collectAsState()
+    val autoFilterMode by viewModel.autoFilterMode.collectAsState()
+    val autoSwitchTelephoto by viewModel.autoSwitchTelephoto.collectAsState()
+    val aiBestShotEnabled by viewModel.aiBestShotEnabled.collectAsState()
     val showGridLines by viewModel.showGridLines.collectAsState()
     val shutterSoundEnabled by viewModel.shutterSoundEnabled.collectAsState()
     val doubleExposureActive by viewModel.doubleExposureActive.collectAsState()
@@ -462,6 +470,136 @@ private fun SettingsContent(
                                 viewModel.toggleGalleryFrame()
                             }
                         )
+                        if (showGalleryFrame) {
+                            CardDivider()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = if (isIndonesian) "Gaya Bingkai Polaroid EXIF" else "Polaroid EXIF Frame Style",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colorScheme.onSurface
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    PolaroidFrameStyle.entries.forEach { st ->
+                                        val selected = polaroidFrameStyle == st
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.setPolaroidFrameStyle(st)
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = if (isIndonesian) st.labelId else st.labelEn,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        CardDivider()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (isIndonesian) "Mode Filter Otomatis" else "Auto-Filter Mode",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (isIndonesian) {
+                                    "Pilih apakah filter otomatis hanya aktif saat mode AI, selalu aktif, atau manual."
+                                } else {
+                                    "Choose whether smart auto-filter runs only in AI mode, always on, or manual."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AutoFilterMode.entries.forEach { mode ->
+                                    val selected = autoFilterMode == mode
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.setAutoFilterMode(mode)
+                                        },
+                                        label = {
+                                            Text(
+                                                text = if (isIndonesian) mode.labelId else mode.labelEn,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        CardDivider()
+                        val teleRatioLabel = hardwareProfile.opticalTeleZoomRatio?.let {
+                            String.format(java.util.Locale.US, "%.1f×", it)
+                        } ?: "3×"
+                        SettingsSwitchRow(
+                            icon = Icons.Rounded.AutoAwesome,
+                            label = if (isIndonesian) "Pindah Lensa Telefoto Otomatis" else "Auto-Switch Telephoto Lens",
+                            subtitle = if (hardwareProfile.hasOpticalTelephoto) {
+                                if (isIndonesian) {
+                                    "Otomatis pakai sensor telefoto optik ($teleRatioLabel) saat zoom AI ≥ ambang optik — termasuk HP dengan ID lensa terpisah."
+                                } else {
+                                    "Automatically switches to physical optical telephoto ($teleRatioLabel) when AI zoom meets optical range — including separate-ID cameras."
+                                }
+                            } else {
+                                if (isIndonesian) {
+                                    "HP ini tidak memiliki lensa telefoto fisik (otomatis memakai zoom sensor utama)."
+                                } else {
+                                    "No physical telephoto lens detected on this device (uses primary sensor zoom)."
+                                }
+                            },
+                            checked = hardwareProfile.hasOpticalTelephoto && autoSwitchTelephoto,
+                            enabled = hardwareProfile.hasOpticalTelephoto,
+                            testTag = "auto_switch_telephoto_switch",
+                            onCheckedChange = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.toggleAutoSwitchTelephoto()
+                            }
+                        )
+                        CardDivider()
+                        SettingsSwitchRow(
+                            icon = Icons.Rounded.AutoAwesome,
+                            label = if (isIndonesian) "AI Best-Shot (Anti-Blur)" else "AI Best-Shot (Anti-Blur)",
+                            subtitle = if (isIndonesian) {
+                                "Ambil 2 frame cepat saat mode AI lalu otomatis simpan yang paling tajam dan hapus sisanya."
+                            } else {
+                                "Captures 2 rapid frames in AI mode, keeps the sharpest shot, and auto-cleans the blurrier frame."
+                            },
+                            checked = aiBestShotEnabled,
+                            enabled = true,
+                            testTag = "ai_best_shot_switch",
+                            onCheckedChange = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.toggleAiBestShot()
+                            }
+                        )
                     }
                 }
 
@@ -536,8 +674,12 @@ private fun SettingsContent(
                         // (confirmed by Toast) is sufficient.
                         SettingsNavRow(
                             icon = Icons.Rounded.BugReport,
-                            label = stringResource(R.string.bug_report_label),
-                            subtitle = stringResource(R.string.bug_report_subtitle),
+                            label = if (isIndonesian) "Laporkan Bug + Salin Spec HP" else "Report Bug + Copy Phone Specs",
+                            subtitle = if (isIndonesian) {
+                                "Salin info HP (${if (hardwareProfile.isSamsungPriority) "Samsung Priority" else "Global"}), lensa & pengaturan untuk GitHub Issues"
+                            } else {
+                                "Copy device profile (${if (hardwareProfile.isSamsungPriority) "Samsung Priority" else "Global"}), lenses & settings for GitHub Issues"
+                            },
                             testTag = "copy_bug_report_button",
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)

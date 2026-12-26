@@ -1,62 +1,120 @@
-﻿package eu.indukto.zoombox
+package eu.indukto.zoombox
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Build
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class PolaroidFrameStyle(val labelId: String, val labelEn: String) {
+    CLASSIC_CREAM("Krem Klasik", "Classic Cream"),
+    DARK_MATTE("Gelap Matte", "Dark Matte"),
+    MINIMAL_WHITE("Putih Minimal", "Minimal White"),
+    VINTAGE_FILM("Film Vintage", "Vintage Film");
+
+    companion object {
+        fun fromKey(key: String?): PolaroidFrameStyle =
+            key?.let { name -> runCatching { valueOf(name) }.getOrNull() } ?: CLASSIC_CREAM
+    }
+}
 
 /**
- * Draw the film-card frame onto a photo so it ships inside the saved JPEG
- * (visible in every gallery app), matching the white card the in-app
- * gallery draws when the Photo Frame setting is enabled: a cream
- * background, a padded photo, and a footer with the device name (left)
- * and an EXIF summary — focal length, shutter speed, ISO (right).
- *
- * Sizes are scaled from the photo width using a 360 dp reference width (a
- * typical phone layout), so a 3 MP and a full-resolution capture both get
- * proportionally identical frames. Orientation is intentionally omitted
- * from the footer — saved photos are always tagged NORMAL.
+ * Draw the customizable Polaroid EXIF frame onto a photo so it ships inside
+ * the saved JPEG (visible in every gallery app). Supports 4 curated styles:
+ * Classic Cream, Dark Matte, Minimal White, and Vintage Film (with date stamp).
  */
 internal fun bakeGalleryFrame(
     photo: Bitmap,
     focalLength: Int,
     exposureTime: Double,
-    iso: Int
+    iso: Int,
+    style: PolaroidFrameStyle = PolaroidFrameStyle.CLASSIC_CREAM
 ): Bitmap {
     val scale = photo.width / 360f
-    val pad = (12f * scale).toInt().coerceAtLeast(1)
-    val spacer = (14f * scale).toInt().coerceAtLeast(1)
+    val pad = when (style) {
+        PolaroidFrameStyle.MINIMAL_WHITE -> (10f * scale).toInt().coerceAtLeast(1)
+        PolaroidFrameStyle.VINTAGE_FILM -> (14f * scale).toInt().coerceAtLeast(1)
+        else -> (12f * scale).toInt().coerceAtLeast(1)
+    }
+    val spacer = when (style) {
+        PolaroidFrameStyle.VINTAGE_FILM -> (18f * scale).toInt().coerceAtLeast(1)
+        else -> (14f * scale).toInt().coerceAtLeast(1)
+    }
     val textSize = (12f * scale).toInt().coerceAtLeast(1)
+
+    val bgColor = when (style) {
+        PolaroidFrameStyle.CLASSIC_CREAM -> 0xFFF9FAF9.toInt()
+        PolaroidFrameStyle.DARK_MATTE -> 0xFF141518.toInt()
+        PolaroidFrameStyle.MINIMAL_WHITE -> 0xFFFFFFFF.toInt()
+        PolaroidFrameStyle.VINTAGE_FILM -> 0xFFF4EDE0.toInt()
+    }
+    val primaryTextColor = when (style) {
+        PolaroidFrameStyle.CLASSIC_CREAM -> 0x8C000000.toInt()
+        PolaroidFrameStyle.DARK_MATTE -> 0xCCE8EAED.toInt()
+        PolaroidFrameStyle.MINIMAL_WHITE -> 0xA6111111.toInt()
+        PolaroidFrameStyle.VINTAGE_FILM -> 0xB32C2418.toInt()
+    }
+    val typeface = when (style) {
+        PolaroidFrameStyle.CLASSIC_CREAM -> Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+        PolaroidFrameStyle.DARK_MATTE -> Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        PolaroidFrameStyle.MINIMAL_WHITE -> Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        PolaroidFrameStyle.VINTAGE_FILM -> Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+    }
 
     val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.textSize = textSize.toFloat()
-        // Black at 55 % alpha — matches the gallery footer text.
-        color = 0x8C000000.toInt()
-        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+        color = primaryTextColor
+        this.typeface = typeface
     }
     val fm = textPaint.fontMetrics
     val textHeight = (fm.descent - fm.ascent).toInt()
+    val bottomExtra = if (style == PolaroidFrameStyle.VINTAGE_FILM) (8f * scale).toInt() else 0
 
     val frameW = photo.width + 2 * pad
-    val frameH = pad + photo.height + spacer + textHeight + pad
+    val frameH = pad + photo.height + spacer + textHeight + pad + bottomExtra
 
     val frame = Bitmap.createBitmap(frameW, frameH, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(frame)
-    // Cream card background, same colour as the gallery card.
-    canvas.drawColor(0xFFF9FAF9.toInt())
+    canvas.drawColor(bgColor)
     canvas.drawBitmap(photo, pad.toFloat(), pad.toFloat(), null)
+
+    if (style == PolaroidFrameStyle.MINIMAL_WHITE || style == PolaroidFrameStyle.DARK_MATTE) {
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.STROKE
+            strokeWidth = (0.75f * scale).coerceAtLeast(1f)
+            color = if (style == PolaroidFrameStyle.DARK_MATTE) 0x33FFFFFF else 0x22000000
+        }
+        canvas.drawRect(
+            pad.toFloat(),
+            pad.toFloat(),
+            (pad + photo.width).toFloat(),
+            (pad + photo.height).toFloat(),
+            borderPaint
+        )
+    }
 
     val baseline = pad + photo.height + spacer - fm.ascent
 
-    // Device name, left-aligned.
-    canvas.drawText(Build.MODEL, pad.toFloat(), baseline, textPaint)
+    val leftLabel = when (style) {
+        PolaroidFrameStyle.DARK_MATTE -> "${Build.MODEL}  •  TerasFrame"
+        PolaroidFrameStyle.VINTAGE_FILM -> {
+            val dateStamp = SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
+            "${Build.MODEL}  $dateStamp"
+        }
+        else -> Build.MODEL
+    }
+    canvas.drawText(leftLabel, pad.toFloat(), baseline, textPaint)
 
-    // EXIF summary, right-aligned (formatted exactly like the gallery
-    // footer: "24mm  1/1000s  ISO 100").
     val shutterSpeed = if (exposureTime > 0.0) {
-        if (exposureTime < 1.0) { val denom = kotlin.math.round(1.0 / exposureTime).toInt(); "1/${denom}s" }
-        else { "${kotlin.math.round(exposureTime).toInt()}s" }
+        if (exposureTime < 1.0) {
+            val denom = kotlin.math.round(1.0 / exposureTime).toInt().coerceAtLeast(1)
+            "1/${denom}s"
+        } else {
+            "${kotlin.math.round(exposureTime).toInt()}s"
+        }
     } else "--"
     val isoText = if (iso > 0) "ISO $iso" else "--"
     val metaText = "${focalLength}mm  $shutterSpeed  $isoText"
@@ -65,4 +123,3 @@ internal fun bakeGalleryFrame(
 
     return frame
 }
-
